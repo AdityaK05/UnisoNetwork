@@ -69,7 +69,7 @@ export default function SupportPage() {
           </section>
         ) : (
           <form
-            className="mt-8 space-y-5 rounded-lg border border-border bg-card p-5 sm:p-6"
+            className="mt-8 space-y-5 rounded-xl border border-border bg-card p-5 shadow-[var(--shadow-md)] sm:p-6"
             aria-busy={!!pending}
             onSubmit={(event) => {
               event.preventDefault();

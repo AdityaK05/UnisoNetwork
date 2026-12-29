@@ -10,7 +10,7 @@
         const system = matchMedia('(prefers-color-scheme: dark)');
         let preference;
         try { preference = localStorage.getItem('uniso-theme'); } catch {}
-        root.dataset.theme = preference === 'light' || preference === 'dark' ? preference : 'system';
+        root.dataset.theme = preference === 'dark' || preference === 'system' || preference === 'light' ? preference : 'light';
         function applyTheme() {
           const dark = root.dataset.theme === 'dark' || (root.dataset.theme === 'system' && system.matches);
           root.classList.toggle('dark', dark);

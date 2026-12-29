@@ -56,7 +56,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const request = pending.current ??= authService.getCurrentUser();
     request.catch(() => {
       if (active && pending.current === request) {
-        toast({ variant: "destructive", title: "Could not check your session. Please try again." });
+        const publicPaths = ['/', '/login', '/signup', '/privacy', '/terms', '/support', '/forgot-password'];
+        const isPublic = publicPaths.includes(window.location.pathname) ||
+          window.location.pathname.startsWith('/reset-password');
+        if (!isPublic) {
+          toast({ variant: "destructive", title: "Could not check your session. Please try again." });
+        }
       }
       return null;
     }).then((current) => {

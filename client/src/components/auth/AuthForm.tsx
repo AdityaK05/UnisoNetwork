@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { Mail, Smartphone } from 'lucide-react';
 import { Link } from 'wouter';
+import ThemeMenu from '@/components/layout/ThemeMenu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import type { Channel } from '@/services/auth';
@@ -32,25 +33,30 @@ export function useSubmission() {
 
 export function AuthForm({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-background px-4 py-8 text-foreground">
-      <div className="w-full max-w-sm space-y-5">
-        <Link href="/" className="mx-auto flex w-fit items-center gap-2 rounded-md text-xl font-semibold tracking-tight focus-visible:ring-2 focus-visible:ring-ring">
+    <div className="hero-backdrop flex min-h-dvh flex-col text-foreground">
+      <header className="campus-container flex min-h-16 items-center justify-between py-2">
+        <Link href="/" className="inline-flex min-h-11 items-center gap-2 rounded-md text-xl font-semibold tracking-tight focus-visible:ring-2 focus-visible:ring-ring">
           <img src="/favicon.svg" width="32" height="32" alt="" />
           UNiSO
         </Link>
-        <section aria-labelledby="auth-title" className="space-y-5 rounded-lg border border-border bg-card p-5 sm:p-6">
-          <h1 id="auth-title" className="text-xl font-semibold">{title}</h1>
-          {children}
-        </section>
-        <p className="text-center text-xs text-muted-foreground">
-          <Link href="/privacy" className="hover:underline">Privacy</Link>
-          <span aria-hidden="true" className="mx-2">&middot;</span>
-          <Link href="/terms" className="hover:underline">Terms</Link>
-          <span aria-hidden="true" className="mx-2">&middot;</span>
-          <Link href="/support" className="hover:underline">Support</Link>
-        </p>
-      </div>
-    </main>
+        <ThemeMenu />
+      </header>
+      <main className="flex flex-1 items-center justify-center px-4 py-8">
+        <div className="drop-in w-full max-w-sm space-y-5">
+          <section aria-labelledby="auth-title" className="space-y-5 rounded-xl border border-border bg-card p-5 shadow-[var(--shadow-md)] sm:p-6">
+            <h1 id="auth-title" className="text-xl font-semibold tracking-[-0.02em]">{title}</h1>
+            {children}
+          </section>
+          <p className="text-center text-xs text-muted-foreground">
+            <Link href="/privacy" className="hover:underline">Privacy</Link>
+            <span aria-hidden="true" className="mx-2">&middot;</span>
+            <Link href="/terms" className="hover:underline">Terms</Link>
+            <span aria-hidden="true" className="mx-2">&middot;</span>
+            <Link href="/support" className="hover:underline">Support</Link>
+          </p>
+        </div>
+      </main>
+    </div>
   );
 }
 

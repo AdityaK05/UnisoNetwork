@@ -14,7 +14,7 @@ const themes = [
 
 export default function ThemeMenu() {
   const [theme, setTheme] = useState(() =>
-    typeof document === "undefined" ? "system" : document.documentElement.dataset.theme ?? "system"
+    typeof document === "undefined" ? "light" : document.documentElement.dataset.theme ?? "light"
   );
 
   function selectTheme(value: string) {

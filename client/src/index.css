@@ -13,20 +13,24 @@
 @layer base {
   :root {
     color-scheme: light;
-    --canvas: 210 33% 99%;
+    --canvas: 210 33% 99.5%;
     --surface: 0 0% 100%;
-    --campus: 267 65% 97%;
-    --ink: 220 52% 14%;
-    --ink-muted: 216 19% 36%;
-    --brand: 267 71% 45%;
-    --teal: 177 86% 24%;
-    --coral: 350 67% 40%;
-    --accent-hover: 267 72% 37%;
+    --campus: 265 65% 97.5%;
+    --ink: 222 47% 12%;
+    --ink-muted: 217 18% 36%;
+    --brand: 265 78% 50%;
+    --teal: 176 80% 25%;
+    --coral: 350 72% 45%;
+    --accent-hover: 265 80% 42%;
     --on-brand: 0 0% 100%;
-    --line: 215 25% 86%;
-    --input: 216 16% 55%;
-    --muted: 215 28% 95%;
-    --accent: 267 82% 94%;
+    --line: 216 24% 89%;
+    --input: 216 18% 60%;
+    --muted: 215 30% 95.5%;
+    --accent: 265 85% 94.5%;
+    --shadow-sm: 0 1px 2px hsl(222 47% 12% / 0.05), 0 4px 12px -4px hsl(265 55% 28% / 0.07);
+    --shadow-md: 0 2px 6px hsl(222 47% 12% / 0.05), 0 14px 32px -12px hsl(265 55% 28% / 0.14);
+    --shadow-brand: 0 2px 4px hsl(265 78% 35% / 0.18), 0 10px 22px -8px hsl(265 78% 45% / 0.36);
+    --shadow-card: 0 2px 8px -2px hsl(222 47% 12% / 0.06), 0 24px 48px -20px hsl(265 60% 35% / 0.2);
     --secondary: 162 46% 90%;
     --secondary-foreground: 170 77% 19%;
     --success: 163 77% 24%;
@@ -80,7 +84,7 @@
     --canvas: 216 23% 9%;
     --surface: 214 21% 13%;
     --bg-elevated: 214 20% 16%;
-    --campus: 212 35% 16%;
+    --campus: 212 35% 15%;
     --ink: 210 33% 97%;
     --ink-muted: 215 23% 76%;
     --brand: 267 100% 81%;
@@ -99,6 +103,10 @@
     --danger: 355 94% 77%;
     --info: 193 86% 73%;
     --destructive-foreground: 355 59% 13%;
+    --shadow-sm: 0 1px 2px hsl(0 0% 0% / 0.25), 0 6px 16px -6px hsl(0 0% 0% / 0.35);
+    --shadow-md: 0 4px 10px hsl(0 0% 0% / 0.3), 0 18px 40px -14px hsl(0 0% 0% / 0.45);
+    --shadow-brand: 0 2px 6px hsl(267 80% 10% / 0.4), 0 10px 24px -8px hsl(267 90% 65% / 0.28);
+    --shadow-card: 0 4px 12px hsl(0 0% 0% / 0.35), 0 24px 52px -18px hsl(0 0% 0% / 0.55);
   }
 
   * { @apply border-border; }
@@ -116,19 +124,45 @@
     @apply mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8;
   }
 
-  .campus-intro::after {
-    content: "";
-    display: block;
-    height: 14rem;
-    background: url('/images/campus.webp') center 25% / cover no-repeat;
+  .hero-backdrop {
+    isolation: isolate;
+    background-color: hsl(var(--campus));
+    background-image:
+      radial-gradient(ellipse 65% 75% at 88% 18% in oklch, hsl(var(--brand) / 0.12), transparent 62%),
+      radial-gradient(ellipse 50% 60% at 10% 90% in oklch, hsl(var(--teal) / 0.08), transparent 60%);
   }
 
-  @screen md {
-    .campus-intro::after {
-      position: absolute;
-      inset: 0 0 0 52%;
-      height: auto;
-    }
+  .surface-drop {
+    box-shadow: var(--shadow-sm);
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .surface-drop:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-md);
+  }
+
+  .drop-in {
+    animation: uniso-drop-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .drop-in-delay-1 {
+    animation-delay: 60ms;
+  }
+
+  .drop-in-delay-2 {
+    animation-delay: 120ms;
+  }
+}
+
+@keyframes uniso-drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 

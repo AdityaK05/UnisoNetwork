@@ -138,6 +138,21 @@ for (const icon of icons) {
   const size = Number.parseInt(icon.sizes, 10);
   await sharp(favicon, { density: 512 }).resize(size, size).png().toFile(join(output, icon.href));
 }
+// Build a valid 32x32 favicon.ico (PNG-in-ICO) so browsers never hit a 404 on /favicon.ico.
+const icoPng = await sharp(favicon, { density: 512 }).resize(32, 32).png().toBuffer();
+const icoHeader = Buffer.alloc(22);
+icoHeader.writeUInt16LE(0, 0); // reserved
+icoHeader.writeUInt16LE(1, 2); // type: ICO
+icoHeader.writeUInt16LE(1, 4); // count: 1 image
+icoHeader.writeUInt8(32, 6);   // width
+icoHeader.writeUInt8(32, 7);   // height
+icoHeader.writeUInt8(0, 8);    // color palette
+icoHeader.writeUInt8(0, 9);    // reserved
+icoHeader.writeUInt16LE(1, 10); // color planes
+icoHeader.writeUInt16LE(32, 12); // bits per pixel
+icoHeader.writeUInt32LE(icoPng.length, 14); // image size
+icoHeader.writeUInt32LE(22, 18); // offset
+await writeFile(join(output, 'favicon.ico'), Buffer.concat([icoHeader, icoPng]));
 for (const page of pages) {
   await writeFile(join(output, page.file), render(page));
 }
