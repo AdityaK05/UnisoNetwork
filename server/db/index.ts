@@ -7,7 +7,8 @@ if (!process.env.NODE_ENV || process.env.NODE_ENV === 'development') {
   dotenv.config({ quiet: true });
 }
 
-if (!process.env.DATABASE_URL?.trim()) {
+const connectionString = process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim() || process.env.POSTGRES_PRISMA_URL?.trim();
+if (!connectionString) {
   throw new Error('DATABASE_URL environment variable is required');
 }
 
@@ -17,7 +18,7 @@ const rejectUnauthorized = process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'fal
 const poolMax = Number.parseInt(process.env.DATABASE_POOL_MAX ?? '', 10);
 
 export const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
+  connectionString,
   ssl: sslEnabled ? { rejectUnauthorized } : false,
   max: Number.isInteger(poolMax) && poolMax >= 1 && poolMax <= 20 ? poolMax : (process.env.VERCEL ? 5 : 10),
   connectionTimeoutMillis: 5_000,

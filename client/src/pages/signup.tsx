@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Send } from 'lucide-react';
 import { Link, Redirect } from 'wouter';
-import { AuthForm, ChannelFields, FormError, useSubmission } from '@/components/auth/AuthForm';
+import { AuthForm, FormError, useSubmission } from '@/components/auth/AuthForm';
 import OtpVerification from '@/components/auth/OtpVerification';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -15,8 +15,8 @@ export default function Signup() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
-  const [phone, setPhone] = useState('');
-  const [channel, setChannel] = useState<Channel>('email');
+  const [channel] = useState<Channel>('email');
+  const [phone] = useState('');
   const [sent, setSent] = useState(false);
   const submission = useSubmission();
   const { pending, run, error, setError } = submission;
@@ -67,7 +67,9 @@ export default function Signup() {
               aria-invalid={!!error && mismatch} aria-describedby={error && mismatch ? 'form-error' : undefined}
               value={confirmation} onChange={(event) => { setConfirmation(event.target.value); setError(''); }} />
           </div>
-          <ChannelFields channel={channel} phone={phone} onChannel={setChannel} onPhone={setPhone} />
+          <p className="text-xs text-muted-foreground">
+            We will send a 6-digit verification code to your email address.
+          </p>
           <FormError error={error} />
           <Button type="submit" disabled={!!pending || loading} className="w-full">
             <Send aria-hidden="true" />{loading ? 'Checking session...' : pending ? 'Sending...' : 'Send verification code'}

@@ -68,6 +68,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Mount admin routes (always authenticated first)
   app.use('/api/admin/stats', authMiddleware, adminStatsRoutes);
 
+  // Public capability flags (no secrets)
+  app.get('/api/config/channels', (_req: Request, res: Response) => {
+    res.json({ email: true, sms: notifier.isSmsConfigured() });
+  });
+
   // Auth/OTP routes
   
   // Send OTP with hardened security

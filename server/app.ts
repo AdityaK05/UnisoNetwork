@@ -14,7 +14,7 @@ export interface AppInstance {
 export async function createApp(options: { isStopping?: () => boolean; attachFallback?: boolean } = {}): Promise<AppInstance> {
   const production = process.env.NODE_ENV === 'production';
   const origin = production ? productionOrigin(process.env.PUBLIC_SITE_URL) : undefined;
-  if (production && (!process.env.DATABASE_URL?.trim() || !process.env.JWT_SECRET?.trim())) {
+  if (production && (!(process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim() || process.env.POSTGRES_PRISMA_URL?.trim()) || !process.env.JWT_SECRET?.trim())) {
     throw new Error('Missing production configuration');
   }
 

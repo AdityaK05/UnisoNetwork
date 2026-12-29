@@ -1,18 +1,37 @@
 import type { EmailProvider, SmsProvider } from './types';
+import { BrevoProvider } from './email/brevoProvider';
+import { ResendProvider } from './email/resendProvider';
 import { SendGridProvider } from './email/sendgridProvider';
 import { TwilioProvider } from './sms/twilioProvider';
 
 export class Notifier {
   public readonly email: EmailProvider;
   public readonly sms: SmsProvider;
+  private readonly smsConfigured: boolean;
   private readonly clientUrl?: string;
 
   constructor(config: NodeJS.ProcessEnv = process.env) {
-    this.email = new SendGridProvider(config.SENDGRID_API_KEY ?? '', config.FROM_EMAIL ?? '');
+    const fromEmail = config.FROM_EMAIL ?? '';
+    if (config.BREVO_API_KEY?.trim()) {
+      this.email = new BrevoProvider(config.BREVO_API_KEY, fromEmail);
+    } else if (config.RESEND_API_KEY?.trim()) {
+      this.email = new ResendProvider(config.RESEND_API_KEY, fromEmail);
+    } else {
+      this.email = new SendGridProvider(config.SENDGRID_API_KEY ?? '', fromEmail);
+    }
+    this.smsConfigured = Boolean(
+      config.TWILIO_ACCOUNT_SID?.trim() &&
+      config.TWILIO_AUTH_TOKEN?.trim() &&
+      config.TWILIO_FROM_NUMBER?.trim(),
+    );
     this.sms = new TwilioProvider(
       config.TWILIO_ACCOUNT_SID ?? '', config.TWILIO_AUTH_TOKEN ?? '', config.TWILIO_FROM_NUMBER ?? '',
     );
     this.clientUrl = (config.PUBLIC_SITE_URL?.trim() || config.CLIENT_URL?.trim())?.replace(/\/+$/, '');
+  }
+
+  isSmsConfigured(): boolean {
+    return this.smsConfigured;
   }
 
   async sendOtp(channel: string, contact: string, otp: string, appName?: string): Promise<void> {

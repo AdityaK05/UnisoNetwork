@@ -575,7 +575,7 @@ async function testConnection() {
     return false;
   }
 }
-var isProduction, sslEnabled, rejectUnauthorized, poolMax, pool, db, db_default;
+var connectionString, isProduction, sslEnabled, rejectUnauthorized, poolMax, pool, db, db_default;
 var init_db = __esm({
   "server/db/index.ts"() {
     "use strict";
@@ -583,7 +583,8 @@ var init_db = __esm({
     if (!process.env.NODE_ENV || process.env.NODE_ENV === "development") {
       dotenv.config({ quiet: true });
     }
-    if (!process.env.DATABASE_URL?.trim()) {
+    connectionString = process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim() || process.env.POSTGRES_PRISMA_URL?.trim();
+    if (!connectionString) {
       throw new Error("DATABASE_URL environment variable is required");
     }
     isProduction = process.env.NODE_ENV === "production";
@@ -591,7 +592,7 @@ var init_db = __esm({
     rejectUnauthorized = process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== "false";
     poolMax = Number.parseInt(process.env.DATABASE_POOL_MAX ?? "", 10);
     pool = new Pool({
-      connectionString: process.env.DATABASE_URL,
+      connectionString,
       ssl: sslEnabled ? { rejectUnauthorized } : false,
       max: Number.isInteger(poolMax) && poolMax >= 1 && poolMax <= 20 ? poolMax : process.env.VERCEL ? 5 : 10,
       connectionTimeoutMillis: 5e3,
@@ -1727,6 +1728,88 @@ var init_session = __esm({
   }
 });
 
+// server/src/notifications/email/brevoProvider.ts
+var BrevoProvider;
+var init_brevoProvider = __esm({
+  "server/src/notifications/email/brevoProvider.ts"() {
+    "use strict";
+    BrevoProvider = class {
+      constructor(apiKey, fromEmail) {
+        this.apiKey = apiKey;
+        this.fromEmail = fromEmail;
+      }
+      async send(payload) {
+        if (!this.apiKey?.trim()) throw new Error("BREVO_API_KEY is required for Brevo");
+        if (!this.fromEmail?.trim()) throw new Error("FROM_EMAIL is required for Brevo");
+        let response;
+        try {
+          response = await fetch("https://api.brevo.com/v3/smtp/email", {
+            method: "POST",
+            headers: {
+              "api-key": this.apiKey.trim(),
+              "content-type": "application/json",
+              accept: "application/json"
+            },
+            body: JSON.stringify({
+              sender: { email: this.fromEmail.trim(), name: "UNiSO" },
+              to: [{ email: payload.to }],
+              subject: payload.subject,
+              textContent: payload.text || "",
+              htmlContent: payload.html
+            }),
+            signal: AbortSignal.timeout(1e4)
+          });
+        } catch {
+          throw new Error("Brevo email submission failed");
+        }
+        if (response.status >= 200 && response.status < 300) return;
+        throw new Error("Brevo did not accept the email");
+      }
+    };
+  }
+});
+
+// server/src/notifications/email/resendProvider.ts
+var ResendProvider;
+var init_resendProvider = __esm({
+  "server/src/notifications/email/resendProvider.ts"() {
+    "use strict";
+    ResendProvider = class {
+      constructor(apiKey, fromEmail) {
+        this.apiKey = apiKey;
+        this.fromEmail = fromEmail;
+      }
+      async send(payload) {
+        if (!this.apiKey?.trim()) throw new Error("RESEND_API_KEY is required for Resend");
+        if (!this.fromEmail?.trim()) throw new Error("FROM_EMAIL is required for Resend");
+        let response;
+        try {
+          response = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${this.apiKey.trim()}`,
+              "content-type": "application/json",
+              accept: "application/json"
+            },
+            body: JSON.stringify({
+              from: this.fromEmail.trim(),
+              to: [payload.to],
+              subject: payload.subject,
+              text: payload.text || "",
+              html: payload.html
+            }),
+            signal: AbortSignal.timeout(1e4)
+          });
+        } catch {
+          throw new Error("Resend email submission failed");
+        }
+        if (response.status >= 200 && response.status < 300) return;
+        throw new Error("Resend did not accept the email");
+      }
+    };
+  }
+});
+
 // server/src/notifications/email/sendgridProvider.ts
 import sgMail from "@sendgrid/mail";
 var SendGridProvider;
@@ -1817,20 +1900,36 @@ var Notifier, notifier;
 var init_notifier = __esm({
   "server/src/notifications/notifier.ts"() {
     "use strict";
+    init_brevoProvider();
+    init_resendProvider();
     init_sendgridProvider();
     init_twilioProvider();
     Notifier = class {
       email;
       sms;
+      smsConfigured;
       clientUrl;
       constructor(config = process.env) {
-        this.email = new SendGridProvider(config.SENDGRID_API_KEY ?? "", config.FROM_EMAIL ?? "");
+        const fromEmail = config.FROM_EMAIL ?? "";
+        if (config.BREVO_API_KEY?.trim()) {
+          this.email = new BrevoProvider(config.BREVO_API_KEY, fromEmail);
+        } else if (config.RESEND_API_KEY?.trim()) {
+          this.email = new ResendProvider(config.RESEND_API_KEY, fromEmail);
+        } else {
+          this.email = new SendGridProvider(config.SENDGRID_API_KEY ?? "", fromEmail);
+        }
+        this.smsConfigured = Boolean(
+          config.TWILIO_ACCOUNT_SID?.trim() && config.TWILIO_AUTH_TOKEN?.trim() && config.TWILIO_FROM_NUMBER?.trim()
+        );
         this.sms = new TwilioProvider(
           config.TWILIO_ACCOUNT_SID ?? "",
           config.TWILIO_AUTH_TOKEN ?? "",
           config.TWILIO_FROM_NUMBER ?? ""
         );
         this.clientUrl = (config.PUBLIC_SITE_URL?.trim() || config.CLIENT_URL?.trim())?.replace(/\/+$/, "");
+      }
+      isSmsConfigured() {
+        return this.smsConfigured;
       }
       async sendOtp(channel, contact, otp, appName) {
         if (channel === "email") return this.sendOtpEmail(contact, otp, appName);
@@ -3661,6 +3760,9 @@ async function registerRoutes(app) {
   }
   app.use("/api/auth", authRoutes_default);
   app.use("/api/admin/stats", authMiddleware, adminStats_default);
+  app.get("/api/config/channels", (_req, res) => {
+    res.json({ email: true, sms: notifier.isSmsConfigured() });
+  });
   app.post("/api/auth/send-otp", otpRequestLimiter.middleware(), async (req, res) => {
     const clientInfo = getClientInfo2(req);
     try {
@@ -4805,7 +4907,7 @@ import express from "express";
 async function createApp(options = {}) {
   const production = process.env.NODE_ENV === "production";
   const origin = production ? productionOrigin(process.env.PUBLIC_SITE_URL) : void 0;
-  if (production && (!process.env.DATABASE_URL?.trim() || !process.env.JWT_SECRET?.trim())) {
+  if (production && (!(process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim() || process.env.POSTGRES_PRISMA_URL?.trim()) || !process.env.JWT_SECRET?.trim())) {
     throw new Error("Missing production configuration");
   }
   const database = await Promise.resolve().then(() => (init_db(), db_exports));
