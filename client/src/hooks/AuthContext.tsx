@@ -1,56 +1,60 @@
-import { createContext, useContext, useEffect, useState, ReactNode } from "react";
-import authService, { User } from "../services/auth";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import authService, { type User } from "../services/auth";
+import { toast } from "./use-toast";
+import { queryClient } from "@/lib/queryClient";
 
 type AuthContextType = {
   user: User | null;
   loading: boolean;
-  login: (userData: User, token: string) => void;
+  login: (userData: User) => void;
   logout: () => Promise<void>;
   isAuthenticated: boolean;
 };
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-export const AuthProvider = ({ children }: { children: ReactNode }) => {
+export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const pending = useRef<Promise<User | null> | null>(null);
+  const signingOut = useRef<Promise<void> | null>(null);
 
-  const login = (userData: User, token: string) => {
-    localStorage.setItem('token', token);
+  const login = (userData: User) => {
+    queryClient.clear();
+    pending.current = null;
     setUser(userData);
+    setLoading(false);
   };
 
-  const logout = async () => {
-    try {
-      await authService.logout();
-    } catch (error) {
-      console.error('Logout error:', error);
-    } finally {
-      localStorage.removeItem('token');
+  const logout = () => {
+    signingOut.current ??= authService.logout().then(() => {
+      queryClient.clear();
+      pending.current = null;
       setUser(null);
-    }
-  };
-
-  const fetchUser = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      if (token) {
-        const userData = await authService.getCurrentUser();
-        setUser(userData);
-      } else {
-        setUser(null);
-      }
-    } catch (err) {
-      console.error('Error fetching user:', err);
-      localStorage.removeItem('token');
-      setUser(null);
-    } finally {
       setLoading(false);
-    }
+    }).catch(() => {
+      toast({ variant: "destructive", title: "Could not sign out. Please try again." });
+    }).finally(() => {
+      signingOut.current = null;
+    });
+    return signingOut.current;
   };
 
   useEffect(() => {
-    fetchUser();
+    let active = true;
+    const request = pending.current ??= authService.getCurrentUser();
+    request.catch(() => {
+      if (active && pending.current === request) {
+        toast({ variant: "destructive", title: "Could not check your session. Please try again." });
+      }
+      return null;
+    }).then((current) => {
+      if (!active || pending.current !== request) return;
+      pending.current = null;
+      setUser(current);
+      setLoading(false);
+    });
+    return () => { active = false; };
   }, []);
 
   const isAuthenticated = user !== null;
@@ -60,7 +64,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       {children}
     </AuthContext.Provider>
   );
-};
+}
 
 export function useAuth() {
   const context = useContext(AuthContext);

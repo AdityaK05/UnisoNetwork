@@ -1,56 +1,60 @@
-import React from 'react';
-import { useAuth } from '../hooks/AuthContext';
+import { useState } from 'react';
+import { ChevronDown, LogOut, ShieldCheck } from 'lucide-react';
 import { Link } from 'wouter';
+import MainLayout from '@/components/layout/MainLayout';
+import { Button } from '@/components/ui/button';
+import { useAuth } from '@/hooks/AuthContext';
+import TwoFactor from './Settings/TwoFactor';
 
-const Profile: React.FC = () => {
-  const { user, loading } = useAuth();
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-purple-400 to-blue-500">
-        <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-white"></div>
-      </div>
-    );
-  }
-
-  if (!user) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-purple-400 to-blue-500 px-4">
-        <div className="bg-white p-8 rounded-3xl shadow-xl max-w-md w-full text-center">
-          <h2 className="text-3xl font-extrabold text-gray-800 mb-2">Not Logged In</h2>
-          <p className="text-gray-500 mb-6">Please log in to view your profile.</p>
-          <Link href="/login" className="inline-block px-6 py-2 rounded-full bg-gradient-to-r from-purple-500 to-blue-500 text-white font-semibold shadow hover:opacity-90 transition">
-            Go to Login
-          </Link>
-        </div>
-      </div>
-    );
-  }
+export default function Profile() {
+  const { user, loading, logout } = useAuth();
+  const [expanded, setExpanded] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const joined = user?.created_at ? new Date(user.created_at) : null;
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-purple-400 to-blue-500 px-4">
-      <div className="bg-white p-8 rounded-3xl shadow-xl max-w-md w-full text-center">
-        <img
-          src={user.avatar_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(user.name)}&background=6C63FF&color=fff&size=128`}
-          alt="Avatar"
-          className="w-24 h-24 mx-auto rounded-full mb-4 shadow-lg border-4 border-blue-100"
-        />
-        <h2 className="text-3xl font-extrabold text-gray-800 mb-2">{user.name}</h2>
-        <p className="text-gray-500 mb-2">{user.email}</p>
-        <p className="text-gray-400 text-xs mb-4">
-          Member since {user.created_at ? new Date(user.created_at).toLocaleDateString() : 'N/A'}
-        </p>
-        <div className="flex justify-center gap-4 mt-6">
-          <button className="px-6 py-2 rounded-full bg-gradient-to-r from-purple-500 to-blue-500 text-white font-semibold shadow hover:opacity-90 transition">
-            Edit Profile
-          </button>
-          <button className="px-6 py-2 rounded-full bg-gray-100 text-gray-700 font-semibold shadow hover:bg-gray-200 transition">
-            Settings
-          </button>
-        </div>
+    <MainLayout>
+      <div className="mx-auto max-w-xl space-y-6 bg-background px-4 py-10 text-foreground">
+        <h1 className="text-2xl font-semibold">Profile</h1>
+        {loading ? <p role="status">Loading profile...</p> : !user ? (
+          <Link href="/login" className="text-primary underline">Sign in to view your profile</Link>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-4">
+              <div aria-hidden="true" className="grid size-12 place-items-center rounded-full bg-primary text-lg font-semibold text-primary-foreground">
+                {user.name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()}
+              </div>
+              <div className="min-w-0 flex-1 basis-44 break-words">
+                <h2 className="text-lg font-semibold">{user.name}</h2>
+                <p className="text-sm text-muted-foreground">{user.email}</p>
+                {joined && !Number.isNaN(joined.getTime()) && (
+                  <p className="mt-1 text-xs text-muted-foreground">Member since {joined.toLocaleDateString()}</p>
+                )}
+              </div>
+              <Button variant="outline" size="sm" disabled={signingOut} onClick={async () => {
+                setSigningOut(true);
+                try { await logout(); } finally { setSigningOut(false); }
+              }}>
+                <LogOut aria-hidden="true" />{signingOut ? 'Signing out...' : 'Sign out'}
+              </Button>
+            </div>
+            <section className="rounded-lg border border-border bg-card" aria-labelledby="security-toggle">
+              <h2>
+                <button id="security-toggle" type="button" aria-expanded={expanded} aria-controls="two-factor"
+                  onClick={() => setExpanded(!expanded)}
+                  className="flex w-full items-center gap-3 rounded-md p-4 text-left font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
+                  <ShieldCheck aria-hidden="true" className="size-5 shrink-0 text-primary" />
+                  Two-factor authentication
+                  <ChevronDown aria-hidden="true" className={`ml-auto size-4 shrink-0 ${expanded ? 'rotate-180' : ''}`} />
+                </button>
+              </h2>
+              <div id="two-factor" hidden={!expanded}>
+                {expanded && <TwoFactor key={user.id} />}
+              </div>
+            </section>
+          </>
+        )}
       </div>
-    </div>
+    </MainLayout>
   );
-};
-
-export default Profile;
+}

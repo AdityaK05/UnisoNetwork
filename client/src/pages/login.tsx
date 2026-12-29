@@ -1,114 +1,89 @@
-import React, { useState } from 'react';
-import { motion } from 'framer-motion';
-import { useAuth } from '../hooks/AuthContext';
-import { Link, useLocation } from 'wouter';
-import authService from '../services/auth';
+import { useState } from 'react';
+import { ArrowRight } from 'lucide-react';
+import { Link, Redirect, useLocation } from 'wouter';
+import { useHistoryState } from 'wouter/use-browser-location';
+import { AuthForm, FormError, useSubmission } from '@/components/auth/AuthForm';
+import OtpVerification from '@/components/auth/OtpVerification';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { useAuth } from '@/hooks/AuthContext';
+import authService, { type Challenge } from '@/services/auth';
 
-const Login: React.FC = () => {
+export default function Login() {
+    const { login, loading, isAuthenticated } = useAuth();
+    const [path] = useLocation();
+    const historyState = useHistoryState();
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
-    const [error, setError] = useState('');
-    const [, setLocation] = useLocation();
-    const { login } = useAuth();
+    const [challenge, setChallenge] = useState<Challenge | null>(null);
+    const [sent, setSent] = useState(false);
+    const submission = useSubmission();
+    const { run, pending, error } = submission;
 
-    const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
-        e.preventDefault();
-        setError('');
-        try {
-            const response = await authService.login({ email, password });
-            login(response.user, response.token);
-            setLocation('/');
-        } catch (err: unknown) {
-            if (err instanceof Error) {
-                setError(err.message);
-            } else {
-                setError('Login failed due to an unknown error.');
-            }
+    if (isAuthenticated) return /^\/login\/?$/i.test(path) ? <Redirect to="/groups" replace /> : null;
+
+    async function sendCode(step: Challenge) {
+        await authService.requestLoginCode(step);
+        setSent(true);
+    }
+
+    async function signIn() {
+        const result = await authService.login({ email: email.trim(), password });
+        if ('user' in result) {
+            login(result.user);
+            return;
         }
-    };
+        try {
+            await sendCode(result);
+        } finally {
+            setChallenge(result);
+        }
+    }
+
+    if (challenge) {
+        return (
+            <OtpVerification submission={submission} sent={sent}
+                destination={challenge.two_factor_channel === 'email' ? email.trim() : 'your registered mobile number'}
+                onSend={() => sendCode(challenge)}
+                onVerify={async (code, trust) => login((await authService.verifyLoginCode(challenge.user_id, code, trust)).user)}
+                onBackup={async (code) => login((await authService.verifyBackupCode(challenge.user_id, code)).user)}
+                onBack={() => { setChallenge(null); setSent(false); }} />
+        );
+    }
 
     return (
-        <div className="min-h-screen bg-gradient-to-br from-purple-400 to-blue-500 flex items-center justify-center px-4">
-            <motion.div
-                className="bg-white p-8 rounded-3xl shadow-xl max-w-md w-full text-center"
-                initial={{ opacity: 0, scale: 0.95, y: 40 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                transition={{ duration: 0.7, ease: [0.23, 1, 0.32, 1] }}
-            >
-                <motion.h2
-                    className="text-3xl font-extrabold text-gray-800 mb-2"
-                    initial={{ opacity: 0, y: -20 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.7, delay: 0.1 }}
-                >
-                    Welcome Back 👋
-                </motion.h2>
-                <motion.p
-                    className="text-gray-500 mb-6"
-                    initial={{ opacity: 0, y: -10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.7, delay: 0.2 }}
-                >
-                    Login to your UNiSO account
-                </motion.p>
-
-                {error && <motion.p className="text-red-500 text-sm mb-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>{error}</motion.p>}
-
-                <motion.form
-                    onSubmit={handleLogin}
-                    className="space-y-4 text-left"
-                    initial={{ opacity: 0, y: 20 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.7, delay: 0.3 }}
-                >
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
-                        <motion.input
-                            type="email"
-                            className="w-full px-4 py-2 rounded-full border border-gray-300 focus:ring-2 focus:ring-blue-400 outline-none"
-                            placeholder="Enter your email"
-                            value={email}
-                            onChange={(e) => setEmail(e.target.value)}
-                            required
-                            whileFocus={{ scale: 1.03, boxShadow: '0 0 0 2px #6C63FF33' }}
-                        />
+        <AuthForm title="Sign in">
+            {historyState?.passwordReset === true && (
+                <p role="status" className="text-sm">Your password has been reset. Sign in with your new password.</p>
+            )}
+            <form aria-busy={!!pending || loading} aria-describedby={error ? 'form-error' : undefined} onSubmit={(event) => {
+                event.preventDefault();
+                if (!loading) void run('login', signIn);
+            }}>
+                <fieldset disabled={!!pending || loading} className="space-y-4">
+                    <div className="space-y-1.5">
+                        <Label htmlFor="email">Email address</Label>
+                        <Input id="email" name="email" type="email" autoComplete="username" required
+                            value={email} onChange={(event) => setEmail(event.target.value)} />
                     </div>
-                    <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">Password</label>
-                        <motion.input
-                            type="password"
-                            className="w-full px-4 py-2 rounded-full border border-gray-300 focus:ring-2 focus:ring-blue-400 outline-none"
-                            placeholder="Enter your password"
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            required
-                            whileFocus={{ scale: 1.03, boxShadow: '0 0 0 2px #6C63FF33' }}
-                        />
+                    <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <Label htmlFor="password">Password</Label>
+                            <Link href="/forgot-password" className="text-sm font-medium text-primary underline-offset-4 hover:underline">Forgot password?</Link>
+                        </div>
+                        <Input id="password" name="password" type="password" autoComplete="current-password" required
+                            value={password} onChange={(event) => setPassword(event.target.value)} />
                     </div>
-                    <motion.button
-                        type="submit"
-                        className="w-full py-2 bg-gradient-to-r from-purple-500 to-blue-500 text-white font-semibold rounded-full hover:opacity-90 transition"
-                        whileHover={{ scale: 1.04 }}
-                        whileTap={{ scale: 0.98 }}
-                    >
-                        Login
-                    </motion.button>
-                </motion.form>
-
-                <motion.p
-                    className="text-sm text-gray-500 mt-6"
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.7, delay: 0.4 }}
-                >
-                    Don’t have an account?{' '}
-                    <Link href="/signup" className="text-blue-600 font-semibold hover:underline">
-                        Sign Up
-                    </Link>
-                </motion.p>
-            </motion.div>
-        </div>
+                    <FormError error={error} />
+                    <Button type="submit" disabled={!!pending || loading} className="w-full">
+                        {loading ? 'Checking session...' : pending ? 'Signing in...' : 'Sign in'}<ArrowRight aria-hidden="true" />
+                    </Button>
+                </fieldset>
+            </form>
+            <p className="text-center text-sm text-muted-foreground">
+                New to UNiSO? <Link href="/signup" className="font-medium text-primary underline-offset-4 hover:underline">Create an account</Link>
+            </p>
+        </AuthForm>
     );
-};
-
-export default Login;
+}
