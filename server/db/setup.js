@@ -1,69 +1,45 @@
 #!/usr/bin/env node
 
-/**
- * Da    // Read and execute schema
-    console.log('2. Creating database schema...');
-    const schemaPath = path.join(__dirname, 'clean-setup.sql');
-    const schema = fs.readFileSync(schemaPath, 'utf8');
-    
-    await pool.query(schema);
-    console.log('✅ Database schema created successfully!\n');Setup Script for UNiSO Network
- * Run this to initialize your PostgreSQL database
- */
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import pg from 'pg';
 
-import { Pool } from 'pg';
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
-import { dirname } from 'path';
-import dotenv from 'dotenv';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-dotenv.config();
-
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false },
-});
-
-async function setupDatabase() {
-  console.log('🚀 Setting up UNiSO Network database...\n');
-
+async function bootstrap(database, port) {
+  const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8');
+  const campus = await readFile(new URL('./migrate-campus.sql', import.meta.url), 'utf8');
+  const client = new pg.Client({ host: '127.0.0.1', port, database, connectionTimeoutMillis: 5000 });
   try {
-    // Test connection
-    console.log('1. Testing database connection...');
-    await pool.query('SELECT NOW()');
-    console.log('✅ Database connection successful!\n');
-
-    // Read and execute schema
-    console.log('2. Creating database schema...');
-    const schemaPath = path.join(__dirname, 'schema.sql');
-    const schema = fs.readFileSync(schemaPath, 'utf8');
-    
-    await pool.query(schema);
-    console.log('✅ Database schema created successfully!\n');
-
-    // Check data
-    console.log('3. Checking database tables...');
-    const userCount = await pool.query('SELECT COUNT(*) FROM users');
-    const companyCount = await pool.query('SELECT COUNT(*) FROM companies');
-    
-    console.log(`📊 Current data: ${userCount.rows[0].count} users, ${companyCount.rows[0].count} companies`);
-
-    console.log('🎉 Database setup completed successfully!');
-    console.log('\n📝 Next steps:');
-    console.log('   1. Start the development server: npm run dev');
-    console.log('   2. Open http://localhost:5000 in your browser');
-    console.log('   3. Register a new account to get started');
-
-  } catch (error) {
-    console.error('❌ Database setup failed:', error.message);
-    process.exit(1);
+    await client.connect();
+    await client.query('BEGIN');
+    try {
+      await client.query("SELECT pg_catalog.set_config('uniso.bootstrap_database', $1, true)", [database]);
+      await client.query(schema);
+      await client.query(campus);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    }
   } finally {
-    await pool.end();
+    await client.end();
   }
 }
 
-setupDatabase();
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const [, , flag, database, portFlag, port] = process.argv;
+  const validPort = process.argv.length === 4 || (
+    process.argv.length === 6 && portFlag === '--port' && /^[1-9][0-9]{0,4}$/.test(port) && Number(port) <= 65535
+  );
+  if (flag !== '--empty-development' || !/^[a-z][a-z0-9_]{0,57}_dev$/.test(database) || !validPort) {
+    console.error('Usage: node server/db/setup.js --empty-development <database_dev> [--port <1-65535>]');
+    process.exitCode = 1;
+  } else {
+    bootstrap(database, port === undefined ? 5432 : Number(port)).then(
+      () => console.log('Empty development schema created.'),
+      () => {
+        console.error('Bootstrap failed. Check the local target, permissions and empty database requirements in server/db/README.md.');
+        process.exitCode = 1;
+      },
+    );
+  }
+}
