@@ -40,9 +40,8 @@ schema. A listening server or `GET /api/health/live` is not a schema check.
 
 ## Existing databases
 
-There is no supported automatic upgrade path. `npm run db:migrate:server`
-intentionally exits with an error. Neither Drizzle push/migrate nor replaying
-all SQL files is a substitute for a reviewed migration.
+There is no supported automatic upgrade path. Neither schema synchronization
+nor replaying all SQL files is a substitute for a reviewed migration.
 
 1. Back up and verify restoration to an isolated copy. Compare the actual columns,
    types, defaults, constraints, foreign keys and indexes with the application
