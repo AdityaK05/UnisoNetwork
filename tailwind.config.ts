@@ -8,6 +8,7 @@ export default {
     extend: {
       fontFamily: {
         sans: ['"Inter Variable"', 'ui-sans-serif', 'sans-serif'],
+        mono: ['var(--font-mono)', 'ui-monospace', 'monospace'],
       },
       borderRadius: {
         lg: "var(--radius)",

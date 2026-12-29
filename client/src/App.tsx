@@ -19,12 +19,23 @@ const Signup = React.lazy(() => import("@/pages/signup"));
 const Profile = React.lazy(() => import("@/pages/profile"));
 const CreateGroupPage = React.lazy(() => import("@/pages/create-group"));
 const MyGroupsPage = React.lazy(() => import("@/pages/my-groups"));
+const PrivacyPage = React.lazy(() => import("@/pages/privacy"));
+const TermsPage = React.lazy(() => import("@/pages/terms"));
+const SupportPage = React.lazy(() => import("@/pages/support"));
 
 function PageLoading() {
+  const { waking } = useAuth();
   return (
-    <div role="status" className="flex min-h-screen items-center justify-center gap-3 bg-background text-foreground">
-      <span aria-hidden="true" className="h-6 w-6 rounded-full border-2 border-primary border-t-transparent motion-safe:animate-spin" />
-      Loading UNiSO...
+    <div role="status" className="flex min-h-dvh flex-col items-center justify-center gap-3 bg-background px-6 text-center text-foreground">
+      <div className="flex items-center gap-3">
+        <span aria-hidden="true" className="h-5 w-5 rounded-full border-2 border-primary border-t-transparent motion-safe:animate-spin" />
+        <span>Loading UNiSO...</span>
+      </div>
+      {waking && (
+        <p className="max-w-sm text-xs text-muted-foreground">
+          Connecting to the UNiSO server. Cold starts can take a few seconds.
+        </p>
+      )}
     </div>
   );
 }
@@ -40,7 +51,7 @@ class RouteErrorBoundary extends React.Component<{ children: React.ReactNode }, 
     if (!this.state.failed) return this.props.children;
 
     return (
-      <main className="flex min-h-screen flex-col items-center justify-center gap-4 bg-background p-6 text-center text-foreground">
+      <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-background p-6 text-center text-foreground">
         <h1 role="alert" className="text-xl font-semibold">UNiSO could not load this page.</h1>
         <button
           type="button"
@@ -69,6 +80,9 @@ function Router() {
       <Route path="/reset-password/:token">{({ token }) => <Recovery token={token} />}</Route>
       <Route path="/reset-password"><Recovery token="" /></Route>
       <Route path="/signup" component={Signup} />
+      <Route path="/privacy" component={PrivacyPage} />
+      <Route path="/terms" component={TermsPage} />
+      <Route path="/support" component={SupportPage} />
       <Route path="/internships"><ProtectedRoute><InternshipsPage /></ProtectedRoute></Route>
       <Route path="/groups"><ProtectedRoute><GroupsPage /></ProtectedRoute></Route>
       <Route path="/create-group"><ProtectedRoute><CreateGroupPage /></ProtectedRoute></Route>

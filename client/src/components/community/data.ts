@@ -8,6 +8,7 @@ export type CommunityGroup = {
   description: string;
   category: string;
   creator_name: string | null;
+  created_by?: number | null;
   created_at: string;
   member_count: number | string;
   privacy: string;
@@ -32,6 +33,12 @@ export async function postCommunity(url: string, data?: unknown) {
   const result = await response.json();
   const confirmed = data === undefined ? result?.success === true : Number.isSafeInteger(result?.id) && result.id > 0;
   if (!confirmed) throw new Error("Could not confirm the change. Refresh before retrying.");
+}
+
+export async function deleteCommunity(url: string) {
+  const response = await apiRequest("DELETE", url);
+  const result = await response.json();
+  if (result?.success !== true) throw new Error("Could not confirm deletion. Refresh before retrying.");
 }
 
 async function getList<Item>(url: string): Promise<Item[]> {

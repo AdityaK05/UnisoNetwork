@@ -6,7 +6,9 @@ import { queryClient } from "@/lib/queryClient";
 type AuthContextType = {
   user: User | null;
   loading: boolean;
+  waking: boolean;
   login: (userData: User) => void;
+  updateUser: (partial: Partial<User>) => void;
   logout: () => Promise<void>;
   isAuthenticated: boolean;
 };
@@ -16,6 +18,7 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [waking, setWaking] = useState(false);
   const pending = useRef<Promise<User | null> | null>(null);
   const signingOut = useRef<Promise<void> | null>(null);
 
@@ -24,6 +27,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     pending.current = null;
     setUser(userData);
     setLoading(false);
+    setWaking(false);
+  };
+
+  const updateUser = (partial: Partial<User>) => {
+    setUser((current) => (current ? { ...current, ...partial } : current));
   };
 
   const logout = () => {
@@ -42,6 +50,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    const wakeTimer = window.setTimeout(() => {
+      if (active) setWaking(true);
+    }, 3000);
     const request = pending.current ??= authService.getCurrentUser();
     request.catch(() => {
       if (active && pending.current === request) {
@@ -50,17 +61,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return null;
     }).then((current) => {
       if (!active || pending.current !== request) return;
+      window.clearTimeout(wakeTimer);
       pending.current = null;
       setUser(current);
+      setWaking(false);
       setLoading(false);
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+      window.clearTimeout(wakeTimer);
+    };
   }, []);
 
   const isAuthenticated = user !== null;
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, isAuthenticated }}>
+    <AuthContext.Provider value={{ user, loading, waking, login, updateUser, logout, isAuthenticated }}>
       {children}
     </AuthContext.Provider>
   );

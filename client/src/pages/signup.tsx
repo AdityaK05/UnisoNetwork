@@ -56,8 +56,10 @@ export default function Signup() {
           <div className="space-y-1.5">
             <Label htmlFor="password">Password</Label>
             <Input id="password" name="password" type="password" autoComplete="new-password" required minLength={8}
+              pattern="(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9]).{8,}"
+              title="Use at least 8 characters, including an uppercase letter, a lowercase letter and a number."
               aria-describedby="password-hint" value={password} onChange={(event) => { setPassword(event.target.value); setError(''); }} />
-            <p id="password-hint" className="text-xs text-muted-foreground">At least 8 characters</p>
+            <p id="password-hint" className="text-xs text-muted-foreground">8+ characters with uppercase, lowercase, and a number</p>
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="confirmation">Confirm password</Label>

@@ -61,8 +61,8 @@ function NavigationMenu({ mobile = false }: { mobile?: boolean }) {
 
 export function Brand() {
   return (
-    <Link href="/" aria-label="UNiSO home" className="inline-flex min-h-11 items-center gap-1 rounded-md text-xl font-extrabold sm:gap-2 sm:text-2xl">
-      <img src="/favicon.svg" width="36" height="36" alt="" />
+    <Link href="/" aria-label="UNiSO home" className="inline-flex min-h-11 items-center gap-1.5 rounded-md text-xl font-semibold tracking-tight sm:gap-2 sm:text-2xl">
+      <img src="/favicon.svg" width="32" height="32" alt="" />
       UNiSO
     </Link>
   );
@@ -72,7 +72,7 @@ export default function Navbar() {
   const [location] = useLocation();
   const { user, loading } = useAuth();
   return (
-    <header className="border-b bg-card text-card-foreground">
+    <header className="sticky top-0 z-40 border-b border-border bg-card/95 text-card-foreground backdrop-blur supports-[backdrop-filter]:bg-card/85">
       <nav aria-label="Main" className="campus-container flex min-h-16 items-center justify-between gap-2 py-2">
         <Brand />
         {user && (

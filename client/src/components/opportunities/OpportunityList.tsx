@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useLocation, useSearch } from 'wouter';
-import { ArrowLeft, ArrowRight, CircleAlert, Loader2, Search, SearchX, type LucideIcon } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CircleAlert, Download, Loader2, Rows3, Search, SearchX, type LucideIcon } from 'lucide-react';
 import { filterLimit, maxOffset, pageSize, queryLimit, requestStatus, searchText, useCommunityList } from '@/components/community/data';
 import MainLayout from '@/components/layout/MainLayout';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { downloadCsv } from '@/lib/csv';
 
 const filters = {
   '/api/events': { key: 'event_type' as const, label: 'Event type', options: ['workshop', 'seminar', 'networking'] },
@@ -34,8 +35,9 @@ export function OpportunityList<Row extends { id: number }>({
 }: ListProps<Row>) {
   const [path, navigate] = useLocation();
   const search = useSearch();
+  const [compact, setCompact] = useState(false);
   useEffect(() => {
-    document.title = `UNiSO - ${title}`;
+    document.title = `${title} | UNiSO`;
   }, [title]);
 
   const params = new URLSearchParams(search);
@@ -59,8 +61,15 @@ export function OpportunityList<Row extends { id: number }>({
   const hasNext = list.isSuccess && list.data.hasNext;
   const rows = list.data?.items.flatMap(row => {
     const content = renderRow(row);
-    return content ? [<li key={row.id} className="min-w-0 p-4 sm:p-5">{content}</li>] : [];
+    return content ? [<li key={row.id} className={compact ? 'min-w-0 px-4 py-2.5' : 'min-w-0 p-4 sm:p-5'}>{content}</li>] : [];
   });
+
+  function exportPageCsv() {
+    const items = list.data?.items as Record<string, unknown>[] | undefined;
+    if (!items?.length) return;
+    const keys = Object.keys(items[0]).filter(key => typeof items[0][key] !== 'object');
+    downloadCsv(`uniso-${name}-page-${offset / pageSize + 1}.csv`, keys, items.map(item => keys.map(key => item[key])));
+  }
 
   return (
     <MainLayout>
@@ -69,7 +78,17 @@ export function OpportunityList<Row extends { id: number }>({
           <h1 className="flex items-center gap-3 text-2xl font-semibold sm:text-3xl">
             <Icon aria-hidden="true" className="h-7 w-7 text-primary" />{title}
           </h1>
-          {action}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setCompact(prev => !prev)} aria-pressed={compact}>
+              <Rows3 aria-hidden="true" />{compact ? 'Comfortable' : 'Compact'}
+            </Button>
+            {list.isSuccess && list.data.items.length > 0 && (
+              <Button type="button" variant="outline" size="sm" onClick={exportPageCsv}>
+                <Download aria-hidden="true" />Export CSV
+              </Button>
+            )}
+            {action}
+          </div>
         </header>
         <SearchForm key={JSON.stringify([query, value])} name={name} query={query} value={value}
           filter={filter} onSearch={(term, selection) => update(0, term, selection)} />

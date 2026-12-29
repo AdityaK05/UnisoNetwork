@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { GraduationCap, Mail, Smartphone } from 'lucide-react';
+import { Mail, Smartphone } from 'lucide-react';
 import { Link } from 'wouter';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -32,18 +32,23 @@ export function useSubmission() {
 
 export function AuthForm({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <main className="flex min-h-screen items-center justify-center bg-background px-4 py-8 text-foreground">
+    <main className="flex min-h-dvh items-center justify-center bg-background px-4 py-8 text-foreground">
       <div className="w-full max-w-sm space-y-5">
-        <Link href="/" className="mx-auto flex w-fit items-center gap-2 rounded-md text-xl font-bold focus-visible:ring-2 focus-visible:ring-ring">
-          <span className="rounded-md bg-primary p-1.5 text-primary-foreground">
-            <GraduationCap aria-hidden="true" className="size-6" />
-          </span>
+        <Link href="/" className="mx-auto flex w-fit items-center gap-2 rounded-md text-xl font-semibold tracking-tight focus-visible:ring-2 focus-visible:ring-ring">
+          <img src="/favicon.svg" width="32" height="32" alt="" />
           UNiSO
         </Link>
-        <section aria-labelledby="auth-title" className="space-y-5 rounded-lg border border-border bg-card p-5 shadow-sm sm:p-6">
+        <section aria-labelledby="auth-title" className="space-y-5 rounded-lg border border-border bg-card p-5 sm:p-6">
           <h1 id="auth-title" className="text-xl font-semibold">{title}</h1>
           {children}
         </section>
+        <p className="text-center text-xs text-muted-foreground">
+          <Link href="/privacy" className="hover:underline">Privacy</Link>
+          <span aria-hidden="true" className="mx-2">&middot;</span>
+          <Link href="/terms" className="hover:underline">Terms</Link>
+          <span aria-hidden="true" className="mx-2">&middot;</span>
+          <Link href="/support" className="hover:underline">Support</Link>
+        </p>
       </div>
     </main>
   );

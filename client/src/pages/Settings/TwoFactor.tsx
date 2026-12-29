@@ -5,6 +5,9 @@ import { ChannelFields, FormError, useSubmission } from '@/components/auth/AuthF
 import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog';
 import { useAuth } from '@/hooks/AuthContext';
 import { apiRequest } from '@/lib/queryClient';
 import type { Channel } from '@/services/auth';
@@ -44,7 +47,7 @@ function useAccountQuery<Data>(path: string, enabled = true) {
   return { ...query, queryKey };
 }
 
-export default function TwoFactorPage() {
+export default function TwoFactorPage({ embedded = false }: { embedded?: boolean }) {
   const cache = useQueryClient();
   const account = useAccountQuery<TwoFactorSettings>(settingsPath);
   const settings = account.data;
@@ -52,6 +55,7 @@ export default function TwoFactorPage() {
   const codes = useAccountQuery<{ unusedCount: number }>(backupPath, active);
   const devices = useAccountQuery<{ devices: TrustedDevice[] }>(devicesPath, active);
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
+  const [confirmReplace, setConfirmReplace] = useState(false);
   const [success, setSuccess] = useState('');
   const [draftEnabled, setEnabled] = useState<boolean>();
   const [draftChannel, setChannel] = useState<Channel>();
@@ -86,8 +90,8 @@ export default function TwoFactorPage() {
     });
   }
 
-  function generateBackupCodes() {
-    if (codes.data?.unusedCount && !window.confirm('Replace all unused backup codes? The old codes will stop working.')) return;
+  function runGenerateBackupCodes() {
+    setConfirmReplace(false);
     submit('generate', async () => {
       const response = await apiRequest('POST', backupPath);
       const { backupCodes: generated }: { backupCodes: string[] } = await response.json();
@@ -95,6 +99,14 @@ export default function TwoFactorPage() {
       cache.setQueryData(codes.queryKey, { unusedCount: generated.length });
       setSuccess('New backup codes generated.');
     });
+  }
+
+  function generateBackupCodes() {
+    if (codes.data?.unusedCount) {
+      setConfirmReplace(true);
+      return;
+    }
+    runGenerateBackupCodes();
   }
 
   function copyCodes() {
@@ -134,7 +146,21 @@ export default function TwoFactorPage() {
   }
 
   return (
-    <div className="space-y-5 border-t border-border p-4 text-sm">
+    <div className={embedded ? 'space-y-5 text-sm' : 'space-y-5 border-t border-border p-4 text-sm'}>
+      <Dialog open={confirmReplace} onOpenChange={setConfirmReplace}>
+        <DialogContent className="max-w-sm border-border bg-card text-foreground">
+          <DialogHeader>
+            <DialogTitle>Replace backup codes?</DialogTitle>
+            <DialogDescription>
+              All unused backup codes will stop working immediately once new codes are generated.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" size="sm" onClick={() => setConfirmReplace(false)}>Cancel</Button>
+            <Button variant="destructive" size="sm" onClick={runGenerateBackupCodes}>Replace codes</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <form aria-busy={pending === 'save'} onSubmit={(event) => {
         event.preventDefault();
         if (changed) save();

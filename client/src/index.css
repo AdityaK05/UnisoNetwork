@@ -34,11 +34,12 @@
     --danger: 355 71% 41%;
     --info: 203 91% 32%;
     --destructive-foreground: 0 0% 100%;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
     --radius: 0.5rem;
 
     --bg-canvas: var(--canvas);
     --bg-surface: var(--surface);
-    --bg-elevated: var(--surface);
+    --bg-elevated: 215 28% 97%;
     --border-subtle: var(--line);
     --border-strong: var(--input);
     --text-primary: var(--ink);
@@ -78,6 +79,7 @@
     color-scheme: dark;
     --canvas: 216 23% 9%;
     --surface: 214 21% 13%;
+    --bg-elevated: 214 20% 16%;
     --campus: 212 35% 16%;
     --ink: 210 33% 97%;
     --ink-muted: 215 23% 76%;
@@ -100,9 +102,11 @@
   }
 
   * { @apply border-border; }
-  body { @apply bg-background font-sans text-foreground antialiased; }
+  html { overflow-x: clip; }
+  body { @apply bg-background font-sans text-foreground antialiased; overflow-x: clip; }
+  h1, h2, h3 { letter-spacing: -0.02em; }
   button, input, select, textarea { font: inherit; }
-  table, code, time { font-variant-numeric: tabular-nums slashed-zero; }
+  table, code, time, .tabular-nums { font-variant-numeric: tabular-nums slashed-zero; font-feature-settings: "zero" 1; }
   blockquote { hanging-punctuation: first last; }
   :focus-visible { @apply outline outline-2 outline-offset-4 outline-ring; }
 }
