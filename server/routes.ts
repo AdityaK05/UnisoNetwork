@@ -13,7 +13,7 @@ import { AuditLogger, AuditAction, AuditStatus, AuditChannel, AuditPurpose } fro
 import { RateLimiters } from './src/middleware/rateLimit';
 import {
   sendOtpSchema, loginSchema, twoFactorRequestSchema, loginWith2FASchema,
-  twoFactorSetupSchema, backupCodeVerifySchema, verifyOtpRegisterSchema,
+  twoFactorSetupSchema, backupCodeVerifySchema, verifyOtpRegisterSchema, directRegisterSchema,
   updateProfileSchema, changePasswordSchema, deleteAccountSchema, supportMessageSchema,
 } from '../shared/schema';
 import { getClientIp } from './src/middleware/http';
@@ -70,7 +70,41 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Public capability flags (no secrets)
   app.get('/api/config/channels', (_req: Request, res: Response) => {
-    res.json({ email: true, sms: notifier.isSmsConfigured() });
+    const email = notifier.isEmailConfigured();
+    res.json({ email, sms: notifier.isSmsConfigured(), directSignup: !email });
+  });
+
+  // Direct account registration (active when email verification provider is not configured)
+  app.post('/api/auth/register', authLimiter.middleware(), async (req: Request, res: Response) => {
+    const clientInfo = getClientInfo(req);
+    if (notifier.isEmailConfigured()) {
+      return res.status(403).json({ message: 'Email verification is required to sign up.' });
+    }
+    try {
+      const parsed = directRegisterSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid signup details' });
+      }
+      const { name, email, password } = parsed.data;
+      const normalizedEmail = email.toLowerCase();
+      const existing = await storage.getUserByEmail(normalizedEmail);
+      if (existing) {
+        return res.status(409).json({ message: 'An account with this email already exists' });
+      }
+      const hashed = await bcrypt.hash(password, 12);
+      const user = await storage.createUser({
+        name,
+        email: normalizedEmail,
+        phone: null,
+        password_hash: hashed,
+        is_verified: false,
+        avatar_url: null,
+      });
+      await auditLogger.logUserRegistration(user.id, user.email, AuditChannel.EMAIL, AuditStatus.SUCCESS, clientInfo);
+      return sessions.complete(res, user);
+    } catch {
+      res.status(500).json({ message: 'Could not create your account. Please try again.' });
+    }
   });
 
   // Auth/OTP routes
@@ -1286,10 +1320,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
           });
         }
 
-        if (channel === 'sms' && !phone) {
-          return res.status(400).json({
-            error: 'Phone number required',
-            message: 'Phone number is required for SMS 2FA.'
+        if (channel === 'email' && !notifier.isEmailConfigured()) {
+          return res.status(503).json({
+            error: 'Email provider not configured',
+            message: 'Email verification is not configured yet. Please try again later.'
+          });
+        }
+
+        if (channel === 'sms' && (!phone || !notifier.isSmsConfigured())) {
+          return res.status(channel === 'sms' && !phone ? 400 : 503).json({
+            error: !phone ? 'Phone number required' : 'SMS provider not configured',
+            message: !phone ? 'Phone number is required for SMS 2FA.' : 'SMS verification is not configured yet.'
           });
         }
 

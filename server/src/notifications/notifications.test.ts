@@ -22,6 +22,9 @@ test('Notifier selects Brevo first, then Resend, then SendGrid, and tracks SMS f
   assert.ok(new Notifier({ BREVO_API_KEY: 'b', RESEND_API_KEY: 'r', SENDGRID_API_KEY: 's' }).email instanceof BrevoProvider);
   assert.ok(new Notifier({ RESEND_API_KEY: 'r', SENDGRID_API_KEY: 's' }).email instanceof ResendProvider);
   assert.ok(new Notifier({ SENDGRID_API_KEY: 's' }).email instanceof SendGridProvider);
+  assert.equal(new Notifier({}).isEmailConfigured(), false);
+  assert.equal(new Notifier({ BREVO_API_KEY: 'b' }).isEmailConfigured(), false);
+  assert.equal(new Notifier({ BREVO_API_KEY: 'b', FROM_EMAIL: 'no-reply@example.com' }).isEmailConfigured(), true);
   assert.equal(new Notifier({}).isSmsConfigured(), false);
   assert.equal(new Notifier({ TWILIO_ACCOUNT_SID: 'AC', TWILIO_AUTH_TOKEN: 't', TWILIO_FROM_NUMBER: '+1' }).isSmsConfigured(), true);
 });

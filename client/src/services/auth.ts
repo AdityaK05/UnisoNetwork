@@ -85,6 +85,19 @@ export const authService = {
     return request('POST', '/api/auth/2fa/backup-verify', session, { userId, backupCode });
   },
 
+  async getChannelConfig(): Promise<{ email: boolean; sms: boolean; directSignup: boolean }> {
+    const result = await request(
+      'GET',
+      '/api/config/channels',
+      z.object({ email: z.boolean(), sms: z.boolean(), directSignup: z.boolean() }),
+    );
+    return result;
+  },
+
+  registerDirect(data: { name: string; email: string; password: string }) {
+    return request('POST', '/api/auth/register', session, data);
+  },
+
   async sendOtp({ channel, email, phone }: SignupData) {
     const contact = channel === 'email' ? { email } : { phone };
     await apiRequest('POST', '/api/auth/send-otp', { ...contact, channel, purpose: 'signup' });

@@ -107,6 +107,7 @@ __export(schema_exports, {
   changePasswordSchema: () => changePasswordSchema,
   companies: () => companies,
   deleteAccountSchema: () => deleteAccountSchema,
+  directRegisterSchema: () => directRegisterSchema,
   events: () => events,
   forgotPasswordSchema: () => forgotPasswordSchema,
   forum_replies: () => forum_replies,
@@ -142,7 +143,7 @@ __export(schema_exports, {
 import { pgTable, text, serial, integer, boolean, timestamp } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
-var users, companies, internships, events, groups, resources, forum_threads, forum_replies, otp_storage, audit_logs, trusted_devices, backup_codes, support_messages, rate_limits, insertUserSchema, otpVerificationSchema, sendOtpSchema, secureOtpSchema, auditLogSchema, forgotPasswordSchema, resetPasswordSchema, changePasswordSchema, twoFactorSetupSchema, twoFactorRequestSchema, twoFactorVerifySchema, loginSchema, loginWith2FASchema, trustedDeviceSchema, backupCodeVerifySchema, captchaSchema, adminStatsFilterSchema, verifyOtpRegisterSchema, updateProfileSchema, deleteAccountSchema, supportMessageSchema, insertInternshipSchema, insertEventSchema, insertGroupSchema, insertResourceSchema, insertForumThreadSchema;
+var users, companies, internships, events, groups, resources, forum_threads, forum_replies, otp_storage, audit_logs, trusted_devices, backup_codes, support_messages, rate_limits, insertUserSchema, otpVerificationSchema, sendOtpSchema, secureOtpSchema, auditLogSchema, forgotPasswordSchema, resetPasswordSchema, changePasswordSchema, twoFactorSetupSchema, twoFactorRequestSchema, twoFactorVerifySchema, loginSchema, loginWith2FASchema, trustedDeviceSchema, backupCodeVerifySchema, captchaSchema, adminStatsFilterSchema, directRegisterSchema, verifyOtpRegisterSchema, updateProfileSchema, deleteAccountSchema, supportMessageSchema, insertInternshipSchema, insertEventSchema, insertGroupSchema, insertResourceSchema, insertForumThreadSchema;
 var init_schema = __esm({
   "shared/schema.ts"() {
     "use strict";
@@ -475,6 +476,13 @@ var init_schema = __esm({
       // 1 hour to 1 week
       channel: z.enum(["email", "sms"]).optional(),
       purpose: z.enum(["signup", "login", "reset"]).optional()
+    }).strict();
+    directRegisterSchema = z.object({
+      name: z.string().trim().min(1, { message: "Name is required" }).max(100),
+      email: z.string().trim().email({ message: "Valid email is required" }).max(254),
+      password: z.string().min(8, { message: "Password must be at least 8 characters" }).max(128).regex(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/, {
+        message: "Password must contain at least one uppercase letter, one lowercase letter, and one number"
+      })
     }).strict();
     verifyOtpRegisterSchema = z.object({
       name: z.string().trim().min(1, { message: "Name is required" }).max(100),
@@ -1907,13 +1915,18 @@ var init_notifier = __esm({
     Notifier = class {
       email;
       sms;
+      emailConfigured;
       smsConfigured;
       clientUrl;
       constructor(config = process.env) {
-        const fromEmail = config.FROM_EMAIL ?? "";
-        if (config.BREVO_API_KEY?.trim()) {
+        const fromEmail = config.FROM_EMAIL?.trim() ?? "";
+        const hasBrevo = Boolean(config.BREVO_API_KEY?.trim());
+        const hasResend = Boolean(config.RESEND_API_KEY?.trim());
+        const hasSendGrid = Boolean(config.SENDGRID_API_KEY?.trim());
+        this.emailConfigured = Boolean(fromEmail && (hasBrevo || hasResend || hasSendGrid));
+        if (hasBrevo) {
           this.email = new BrevoProvider(config.BREVO_API_KEY, fromEmail);
-        } else if (config.RESEND_API_KEY?.trim()) {
+        } else if (hasResend) {
           this.email = new ResendProvider(config.RESEND_API_KEY, fromEmail);
         } else {
           this.email = new SendGridProvider(config.SENDGRID_API_KEY ?? "", fromEmail);
@@ -1927,6 +1940,9 @@ var init_notifier = __esm({
           config.TWILIO_FROM_NUMBER ?? ""
         );
         this.clientUrl = (config.PUBLIC_SITE_URL?.trim() || config.CLIENT_URL?.trim())?.replace(/\/+$/, "");
+      }
+      isEmailConfigured() {
+        return this.emailConfigured;
       }
       isSmsConfigured() {
         return this.smsConfigured;
@@ -3761,7 +3777,39 @@ async function registerRoutes(app) {
   app.use("/api/auth", authRoutes_default);
   app.use("/api/admin/stats", authMiddleware, adminStats_default);
   app.get("/api/config/channels", (_req, res) => {
-    res.json({ email: true, sms: notifier.isSmsConfigured() });
+    const email = notifier.isEmailConfigured();
+    res.json({ email, sms: notifier.isSmsConfigured(), directSignup: !email });
+  });
+  app.post("/api/auth/register", authLimiter.middleware(), async (req, res) => {
+    const clientInfo = getClientInfo2(req);
+    if (notifier.isEmailConfigured()) {
+      return res.status(403).json({ message: "Email verification is required to sign up." });
+    }
+    try {
+      const parsed = directRegisterSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: parsed.error.issues[0]?.message || "Invalid signup details" });
+      }
+      const { name, email, password } = parsed.data;
+      const normalizedEmail = email.toLowerCase();
+      const existing = await storage.getUserByEmail(normalizedEmail);
+      if (existing) {
+        return res.status(409).json({ message: "An account with this email already exists" });
+      }
+      const hashed = await bcrypt2.hash(password, 12);
+      const user = await storage.createUser({
+        name,
+        email: normalizedEmail,
+        phone: null,
+        password_hash: hashed,
+        is_verified: false,
+        avatar_url: null
+      });
+      await auditLogger4.logUserRegistration(user.id, user.email, "email" /* EMAIL */, "success" /* SUCCESS */, clientInfo);
+      return sessions.complete(res, user);
+    } catch {
+      res.status(500).json({ message: "Could not create your account. Please try again." });
+    }
   });
   app.post("/api/auth/send-otp", otpRequestLimiter.middleware(), async (req, res) => {
     const clientInfo = getClientInfo2(req);
@@ -4790,10 +4838,16 @@ async function registerRoutes(app) {
             message: "Please specify email or SMS for 2FA."
           });
         }
-        if (channel === "sms" && !phone) {
-          return res.status(400).json({
-            error: "Phone number required",
-            message: "Phone number is required for SMS 2FA."
+        if (channel === "email" && !notifier.isEmailConfigured()) {
+          return res.status(503).json({
+            error: "Email provider not configured",
+            message: "Email verification is not configured yet. Please try again later."
+          });
+        }
+        if (channel === "sms" && (!phone || !notifier.isSmsConfigured())) {
+          return res.status(channel === "sms" && !phone ? 400 : 503).json({
+            error: !phone ? "Phone number required" : "SMS provider not configured",
+            message: !phone ? "Phone number is required for SMS 2FA." : "SMS verification is not configured yet."
           });
         }
         const updatedUser = await storage.enable2FA(accountId(req), channel, phone);

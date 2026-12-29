@@ -7,15 +7,20 @@ import { TwilioProvider } from './sms/twilioProvider';
 export class Notifier {
   public readonly email: EmailProvider;
   public readonly sms: SmsProvider;
+  private readonly emailConfigured: boolean;
   private readonly smsConfigured: boolean;
   private readonly clientUrl?: string;
 
   constructor(config: NodeJS.ProcessEnv = process.env) {
-    const fromEmail = config.FROM_EMAIL ?? '';
-    if (config.BREVO_API_KEY?.trim()) {
-      this.email = new BrevoProvider(config.BREVO_API_KEY, fromEmail);
-    } else if (config.RESEND_API_KEY?.trim()) {
-      this.email = new ResendProvider(config.RESEND_API_KEY, fromEmail);
+    const fromEmail = config.FROM_EMAIL?.trim() ?? '';
+    const hasBrevo = Boolean(config.BREVO_API_KEY?.trim());
+    const hasResend = Boolean(config.RESEND_API_KEY?.trim());
+    const hasSendGrid = Boolean(config.SENDGRID_API_KEY?.trim());
+    this.emailConfigured = Boolean(fromEmail && (hasBrevo || hasResend || hasSendGrid));
+    if (hasBrevo) {
+      this.email = new BrevoProvider(config.BREVO_API_KEY!, fromEmail);
+    } else if (hasResend) {
+      this.email = new ResendProvider(config.RESEND_API_KEY!, fromEmail);
     } else {
       this.email = new SendGridProvider(config.SENDGRID_API_KEY ?? '', fromEmail);
     }
@@ -28,6 +33,10 @@ export class Notifier {
       config.TWILIO_ACCOUNT_SID ?? '', config.TWILIO_AUTH_TOKEN ?? '', config.TWILIO_FROM_NUMBER ?? '',
     );
     this.clientUrl = (config.PUBLIC_SITE_URL?.trim() || config.CLIENT_URL?.trim())?.replace(/\/+$/, '');
+  }
+
+  isEmailConfigured(): boolean {
+    return this.emailConfigured;
   }
 
   isSmsConfigured(): boolean {

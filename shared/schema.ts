@@ -351,6 +351,18 @@ export const adminStatsFilterSchema = z.object({
   purpose: z.enum(['signup', 'login', 'reset']).optional(),
 }).strict();
 
+// Schema for direct registration (used when email/SMS verification is not configured)
+export const directRegisterSchema = z.object({
+  name: z.string().trim().min(1, { message: "Name is required" }).max(100),
+  email: z.string().trim().email({ message: "Valid email is required" }).max(254),
+  password: z.string()
+    .min(8, { message: "Password must be at least 8 characters" })
+    .max(128)
+    .regex(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/, {
+      message: "Password must contain at least one uppercase letter, one lowercase letter, and one number"
+    }),
+}).strict();
+
 // Schema for OTP verification + registration
 export const verifyOtpRegisterSchema = z.object({
   name: z.string().trim().min(1, { message: "Name is required" }).max(100),

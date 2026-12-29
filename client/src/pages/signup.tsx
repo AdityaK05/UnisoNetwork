@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Send } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Send, UserPlus } from 'lucide-react';
 import { Link, Redirect } from 'wouter';
 import { AuthForm, FormError, useSubmission } from '@/components/auth/AuthForm';
 import OtpVerification from '@/components/auth/OtpVerification';
@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useAuth } from '@/hooks/AuthContext';
-import authService, { type Channel } from '@/services/auth';
+import authService from '@/services/auth';
 
 export default function Signup() {
   const { login, loading, isAuthenticated } = useAuth();
@@ -15,18 +15,29 @@ export default function Signup() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
-  const [channel] = useState<Channel>('email');
-  const [phone] = useState('');
+  const [directSignup, setDirectSignup] = useState<boolean>(true);
   const [sent, setSent] = useState(false);
   const submission = useSubmission();
   const { pending, run, error, setError } = submission;
-  const data = { name: name.trim(), email: email.trim(), password, channel, phone: phone.trim() };
+  const data = { name: name.trim(), email: email.trim().toLowerCase(), password, channel: 'email' as const, phone: '' };
   const mismatch = password !== confirmation;
+
+  useEffect(() => {
+    let active = true;
+    authService.getChannelConfig()
+      .then((config) => {
+        if (active) setDirectSignup(config.directSignup);
+      })
+      .catch(() => {
+        // Default stays directSignup=true; server still enforces verification when email is configured.
+      });
+    return () => { active = false; };
+  }, []);
 
   if (isAuthenticated) return <Redirect to="/groups" replace />;
   if (sent) {
     return (
-      <OtpVerification sent submission={submission} destination={channel === 'email' ? data.email : data.phone}
+      <OtpVerification sent submission={submission} destination={data.email}
         onSend={() => authService.sendOtp(data)} onBack={() => setSent(false)}
         onVerify={async (code) => login((await authService.verifyOtpAndRegister(data, code)).user)} />
     );
@@ -39,6 +50,17 @@ export default function Signup() {
         if (loading) return;
         if (!data.name) return setError('Enter your full name.');
         if (mismatch) return setError('The passwords do not match.');
+        if (directSignup) {
+          void run('register', async () => {
+            const result = await authService.registerDirect({
+              name: data.name,
+              email: data.email,
+              password: data.password,
+            });
+            login(result.user);
+          });
+          return;
+        }
         void run('send', async () => {
           await authService.sendOtp(data);
           setSent(true);
@@ -67,12 +89,18 @@ export default function Signup() {
               aria-invalid={!!error && mismatch} aria-describedby={error && mismatch ? 'form-error' : undefined}
               value={confirmation} onChange={(event) => { setConfirmation(event.target.value); setError(''); }} />
           </div>
-          <p className="text-xs text-muted-foreground">
-            We will send a 6-digit verification code to your email address.
-          </p>
+          {!directSignup && (
+            <p className="text-xs text-muted-foreground">
+              We will send a 6-digit verification code to your email address.
+            </p>
+          )}
           <FormError error={error} />
           <Button type="submit" disabled={!!pending || loading} className="w-full">
-            <Send aria-hidden="true" />{loading ? 'Checking session...' : pending ? 'Sending...' : 'Send verification code'}
+            {directSignup ? <UserPlus aria-hidden="true" /> : <Send aria-hidden="true" />}
+            {loading ? 'Checking session...'
+              : pending === 'register' ? 'Creating account...'
+              : pending === 'send' ? 'Sending...'
+              : directSignup ? 'Create account' : 'Send verification code'}
           </Button>
         </fieldset>
       </form>
