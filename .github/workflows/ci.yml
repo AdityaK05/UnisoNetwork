@@ -24,4 +24,5 @@ jobs:
           UNISO_SCHEMA_TEST: '1'
       - run: npm run build
         env:
-          PUBLIC_SITE_URL: https://uniso.test
+          PUBLIC_SITE_URL: https://uniso.vercel.app
+      - run: test -f dist/public/privacy.html && test -f dist/public/terms.html && test -f dist/public/support.html && test -f dist/public/sitemap.xml

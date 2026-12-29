@@ -32,6 +32,21 @@ const pages = [
     description: 'Choose a new password for your UNiSO account.',
   },
   {
+    path: '/privacy', file: 'privacy.html',
+    title: 'Privacy policy (draft) | UNiSO',
+    description: 'Draft privacy notice describing what data UNiSO stores and how it is protected.',
+  },
+  {
+    path: '/terms', file: 'terms.html',
+    title: 'Terms of use (draft) | UNiSO',
+    description: 'Draft terms of use for participating in student groups, forums and campus listings on UNiSO.',
+  },
+  {
+    path: '/support', file: 'support.html',
+    title: 'Support | UNiSO',
+    description: 'Report a bug, share feedback or contact the UNiSO maintainers.',
+  },
+  {
     path: '/404.html', file: '404.html', noindex: true,
     title: 'Page not found | UNiSO',
     description: 'The page you requested could not be found on UNiSO.',
