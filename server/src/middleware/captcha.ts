@@ -52,10 +52,10 @@ export class CaptchaMiddleware {
         body: formData
       });
 
-      const result = await response.json();
-      
-      // Both hCaptcha and Turnstile return success boolean
-      return result.success === true;
+      if (!response.ok) return false;
+      const result: unknown = await response.json();
+      return typeof result === 'object' && result !== null &&
+        'success' in result && result.success === true;
 
     } catch (error) {
       console.error('CAPTCHA verification error:', error);

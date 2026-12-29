@@ -1,44 +1,60 @@
-import { Router, Request, Response } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import { z } from 'zod';
 import { storage } from '../../storage';
 import { adminStatsFilterSchema } from '../../../shared/schema';
-import { AuditLogger, AuditStatus } from '../models/AuditLog';
+import { AuditAction, AuditLogger, AuditStatus } from '../models/AuditLog';
 
-// Create router
 const router = Router();
-
-// Initialize audit logger
 const auditLogger = new AuditLogger(storage);
 
-/**
- * Admin middleware - checks if user has admin privileges
- * In production, implement proper role-based access control
- */
+const count = z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)])
+  .pipe(z.number().int().nonnegative().safe());
+
+const otpStatsSchema = z.object({
+  total_requests: count,
+  failed_attempts: count,
+  lockouts_triggered: count,
+  email_sends: count,
+  sms_sends: count,
+});
+
+const twoFactorStatsSchema = z.object({
+  total_users: count,
+  users_with_2fa: count,
+  email_2fa_users: count,
+  sms_2fa_users: count,
+});
+
+async function getOtpStats(hours: number) {
+  return otpStatsSchema.parse(await storage.getOtpStats(hours));
+}
+
+async function getTwoFactorStats() {
+  return twoFactorStatsSchema.parse(await storage.get2FAStats());
+}
+
 interface AuthRequest extends Request {
-  user: {
+  user?: {
     id: number;
     email: string;
     isAdmin?: boolean;
   };
 }
 
-const adminMiddleware = async (req: Request, res: Response, next: Function) => {
+const adminMiddleware = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const authReq = req as AuthRequest;
-    
-    // Check if user is authenticated
-    if (!authReq.user || !authReq.user.id) {
+    const { user } = req;
+    if (!user || !user.id) {
       return res.status(401).json({
         error: 'Authentication required',
         message: 'Please log in to access admin features.'
       });
     }
 
-    // Simple admin check - in production, implement proper RBAC
-    // For now, check if user email contains 'admin' or is in admin list
-    const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map(e => e.trim());
-    const isAdmin = authReq.user.email.includes('admin') || 
-                   adminEmails.includes(authReq.user.email) ||
-                   authReq.user.isAdmin === true;
+    const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map(email => email.trim());
+    const isAdmin = user.email.includes('admin') ||
+            adminEmails.includes(user.email) ||
+            user.isAdmin === true;
 
     if (!isAdmin) {
       // Log unauthorized admin access attempt
@@ -46,12 +62,12 @@ const adminMiddleware = async (req: Request, res: Response, next: Function) => {
         'admin_access_denied',
         AuditStatus.FAILURE,
         {
-          userId: authReq.user.id,
+          userId: user.id,
           ipAddress: (req.headers['x-forwarded-for'] as string)?.split(',')[0] || 
                     req.connection.remoteAddress || 'unknown',
           userAgent: req.headers['user-agent'] || 'unknown',
           details: { 
-            email: auditLogger.maskEmail(authReq.user.email),
+            email: auditLogger.maskEmail(user.email),
             attemptedRoute: req.path 
           }
         }
@@ -68,12 +84,12 @@ const adminMiddleware = async (req: Request, res: Response, next: Function) => {
       'admin_access_granted',
       AuditStatus.SUCCESS,
       {
-        userId: authReq.user.id,
+        userId: user.id,
         ipAddress: (req.headers['x-forwarded-for'] as string)?.split(',')[0] || 
                   req.connection.remoteAddress || 'unknown',
         userAgent: req.headers['user-agent'] || 'unknown',
         details: { 
-          email: auditLogger.maskEmail(authReq.user.email),
+          email: auditLogger.maskEmail(user.email),
           route: req.path 
         }
       }
@@ -95,7 +111,7 @@ const adminMiddleware = async (req: Request, res: Response, next: Function) => {
  * @access  Admin only
  * @query   hours (optional) - Time window in hours (default: 24)
  */
-router.get('/otp', adminMiddleware, async (req: Request, res: Response) => {
+router.get('/otp', adminMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     // Validate query parameters
     const validation = adminStatsFilterSchema.safeParse(req.query);
@@ -109,13 +125,7 @@ router.get('/otp', adminMiddleware, async (req: Request, res: Response) => {
 
     const { hours } = validation.data;
 
-    // Get OTP statistics from storage
-    const stats = await storage.getOtpStats(hours);
-
-    // Calculate additional metrics
-    const successRate = stats.total_requests > 0 
-      ? ((stats.total_requests - stats.failed_attempts) / stats.total_requests * 100).toFixed(2)
-      : 0;
+    const stats = await getOtpStats(hours);
 
     const lockoutRate = stats.total_requests > 0
       ? (stats.lockouts_triggered / stats.total_requests * 100).toFixed(2)
@@ -128,21 +138,20 @@ router.get('/otp', adminMiddleware, async (req: Request, res: Response) => {
         end: new Date().toISOString()
       },
       requests: {
-        total: parseInt(stats.total_requests) || 0,
-        failed: parseInt(stats.failed_attempts) || 0,
-        successRate: `${successRate}%`
+        total: stats.total_requests,
+        failed: stats.failed_attempts
       },
       security: {
-        lockoutsTriggered: parseInt(stats.lockouts_triggered) || 0,
+        lockoutsTriggered: stats.lockouts_triggered,
         lockoutRate: `${lockoutRate}%`
       },
       channels: {
-        email: parseInt(stats.email_sends) || 0,
-        sms: parseInt(stats.sms_sends) || 0
+        email: stats.email_sends,
+        sms: stats.sms_sends
       },
       metadata: {
         generatedAt: new Date().toISOString(),
-        requestedBy: (req as AuthRequest).user.email
+        requestedBy: req.user?.email
       }
     });
 
@@ -160,20 +169,17 @@ router.get('/otp', adminMiddleware, async (req: Request, res: Response) => {
  * @desc    Get 2FA adoption and usage statistics
  * @access  Admin only
  */
-router.get('/2fa', adminMiddleware, async (req: Request, res: Response) => {
+router.get('/2fa', adminMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    // Get 2FA statistics from storage
-    const stats = await storage.get2FAStats();
-
-    // Calculate adoption metrics
-    const totalUsers = parseInt(stats.total_users) || 0;
-    const usersWith2FA = parseInt(stats.users_with_2fa) || 0;
+    const {
+      total_users: totalUsers,
+      users_with_2fa: usersWith2FA,
+      email_2fa_users: emailUsers,
+      sms_2fa_users: smsUsers,
+    } = await getTwoFactorStats();
     const adoptionRate = totalUsers > 0 
       ? (usersWith2FA / totalUsers * 100).toFixed(2)
       : 0;
-
-    const emailUsers = parseInt(stats.email_2fa_users) || 0;
-    const smsUsers = parseInt(stats.sms_2fa_users) || 0;
 
     res.json({
       adoption: {
@@ -192,13 +198,9 @@ router.get('/2fa', adminMiddleware, async (req: Request, res: Response) => {
           percentage: usersWith2FA > 0 ? `${(smsUsers / usersWith2FA * 100).toFixed(1)}%` : '0%'
         }
       },
-      trends: {
-        // Future: Add time-based adoption trends
-        message: 'Trend data available in future versions'
-      },
       metadata: {
         generatedAt: new Date().toISOString(),
-        requestedBy: (req as AuthRequest).user.email
+        requestedBy: req.user?.email
       }
     });
 
@@ -216,31 +218,17 @@ router.get('/2fa', adminMiddleware, async (req: Request, res: Response) => {
  * @desc    Get security-related statistics and alerts
  * @access  Admin only
  */
-router.get('/security', adminMiddleware, async (req: Request, res: Response) => {
+router.get('/security', adminMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const hours = parseInt(req.query.hours as string) || 24;
 
-    // Get security statistics
-    const [otpStats, twoFAStats] = await Promise.all([
-      storage.getOtpStats(hours),
-      storage.get2FAStats()
+    const [otpStats, securityEvents] = await Promise.all([
+      getOtpStats(hours),
+      auditLogger.getSecurityAlerts(hours)
     ]);
-
-    // Get recent security events from audit logs
-    const securityEvents = await auditLogger.getSecurityAlerts(hours);
-
-    // Calculate security score (simple implementation)
-    const totalAttempts = parseInt(otpStats.total_requests) || 0;
-    const failedAttempts = parseInt(otpStats.failed_attempts) || 0;
-    const lockouts = parseInt(otpStats.lockouts_triggered) || 0;
-    
-    let securityScore = 100;
-    if (totalAttempts > 0) {
-      const failureRate = failedAttempts / totalAttempts;
-      const lockoutRate = lockouts / totalAttempts;
-      
-      securityScore = Math.max(0, 100 - (failureRate * 30) - (lockoutRate * 50));
-    }
+    const suspiciousIPs = new Set(securityEvents
+      .filter(event => event.action === AuditAction.SUSPICIOUS_ACTIVITY && event.ip_address && event.ip_address !== 'unknown')
+      .map(event => event.ip_address));
 
     res.json({
       timeWindow: {
@@ -248,30 +236,17 @@ router.get('/security', adminMiddleware, async (req: Request, res: Response) => 
         start: new Date(Date.now() - hours * 60 * 60 * 1000).toISOString(),
         end: new Date().toISOString()
       },
-      securityScore: {
-        score: Math.round(securityScore),
-        level: securityScore >= 90 ? 'Excellent' : 
-               securityScore >= 70 ? 'Good' : 
-               securityScore >= 50 ? 'Fair' : 'Poor',
-        factors: {
-          failureRate: totalAttempts > 0 ? `${(failedAttempts / totalAttempts * 100).toFixed(1)}%` : '0%',
-          lockoutRate: totalAttempts > 0 ? `${(lockouts / totalAttempts * 100).toFixed(1)}%` : '0%'
-        }
-      },
       alerts: {
-        high: securityEvents.filter(e => e.severity === 'high').length,
-        medium: securityEvents.filter(e => e.severity === 'medium').length,
-        low: securityEvents.filter(e => e.severity === 'low').length,
-        recent: securityEvents.slice(0, 5) // Most recent 5 alerts
+        recent: securityEvents.slice(0, 5)
       },
       threats: {
-        bruteForceAttempts: failedAttempts,
-        accountLockouts: lockouts,
-        suspiciousIPs: securityEvents.filter(e => e.action === 'suspicious_activity').length
+        failedAttempts: otpStats.failed_attempts,
+        accountLockouts: otpStats.lockouts_triggered,
+        suspiciousIPs: suspiciousIPs.size
       },
       metadata: {
         generatedAt: new Date().toISOString(),
-        requestedBy: (req as AuthRequest).user.email
+        requestedBy: req.user?.email
       }
     });
 
@@ -295,8 +270,8 @@ router.get('/overview', adminMiddleware, async (req: Request, res: Response) => 
 
     // Get all statistics in parallel
     const [otpStats, twoFAStats, securityEvents] = await Promise.all([
-      storage.getOtpStats(hours),
-      storage.get2FAStats(),
+      getOtpStats(hours),
+      getTwoFactorStats(),
       auditLogger.getSecurityAlerts(hours)
     ]);
 
@@ -308,25 +283,25 @@ router.get('/overview', adminMiddleware, async (req: Request, res: Response) => 
       },
       authentication: {
         otp: {
-          totalRequests: parseInt(otpStats.total_requests) || 0,
-          failedAttempts: parseInt(otpStats.failed_attempts) || 0,
-          lockouts: parseInt(otpStats.lockouts_triggered) || 0
+          totalRequests: otpStats.total_requests,
+          failedAttempts: otpStats.failed_attempts,
+          lockouts: otpStats.lockouts_triggered
         },
         twoFactor: {
-          totalUsers: parseInt(twoFAStats.total_users) || 0,
-          enabledUsers: parseInt(twoFAStats.users_with_2fa) || 0,
-          adoptionRate: `${(parseInt(twoFAStats.users_with_2fa) / parseInt(twoFAStats.total_users) * 100 || 0).toFixed(1)}%`
+          totalUsers: twoFAStats.total_users,
+          enabledUsers: twoFAStats.users_with_2fa,
+          adoptionRate: twoFAStats.total_users > 0
+            ? `${(twoFAStats.users_with_2fa / twoFAStats.total_users * 100).toFixed(1)}%`
+            : '0.0%'
         }
       },
       security: {
-        alertsCount: securityEvents.length,
-        highPriorityAlerts: securityEvents.filter((e: any) => e.severity === 'high').length,
-        status: securityEvents.filter((e: any) => e.severity === 'high').length > 0 ? 'Warning' : 'Good'
+        alertsCount: securityEvents.length
       },
       system: {
         uptime: process.uptime(),
         timestamp: new Date().toISOString(),
-        version: process.env.npm_package_version || '1.0.0'
+        version: process.env.npm_package_version
       }
     });
 

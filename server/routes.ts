@@ -1,21 +1,20 @@
 // ...existing code...
 
-import { Express, Request, Response, NextFunction } from "express";
+import { Express, Request, Response } from "express";
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, Server } from "http";
 import { storage } from "./storage";
 import bcrypt from 'bcryptjs';
-// @ts-ignore
-import jwt from 'jsonwebtoken';
+import { ZodError } from 'zod';
+import { createSessions, parseCookies, publicUser, type Identity } from './src/middleware/session';
 import { notifier } from './src/notifications/notifier';
 import { OtpSecurity } from './src/security/otpSecurity';
 import { AuditLogger, AuditAction, AuditStatus, AuditChannel, AuditPurpose } from './src/models/AuditLog';
 import { RateLimiters } from './src/middleware/rateLimit';
-import { sendOtpSchema, otpVerificationSchema, loginSchema, twoFactorRequestSchema, twoFactorVerifySchema, loginWith2FASchema, twoFactorSetupSchema, backupCodeVerifySchema, trustedDeviceSchema } from '../shared/schema';
+import { sendOtpSchema, loginSchema, twoFactorRequestSchema, loginWith2FASchema, twoFactorSetupSchema, backupCodeVerifySchema } from '../shared/schema';
 import authRoutes from './src/routes/authRoutes';
 import adminStatsRoutes from './src/routes/adminStats';
 import CaptchaMiddleware from './src/middleware/captcha';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'supersecretkey';
 
 // Initialize audit logger and rate limiters
 const auditLogger = new AuditLogger(storage);
@@ -23,9 +22,13 @@ const otpRequestLimiter = RateLimiters.createOtpRequestLimiter(storage, auditLog
 const otpVerifyLimiter = RateLimiters.createOtpVerifyLimiter(storage, auditLogger);
 const authLimiter = RateLimiters.createAuthLimiter(storage, auditLogger);
 
-// Extend Express Request type to include user
 interface AuthRequest extends Request {
-  user?: any;
+  user?: Identity;
+}
+
+function accountId(request: AuthRequest) {
+  if (!request.user) throw new Error('Missing account context');
+  return request.user.id;
 }
 
 // Helper function to get client info
@@ -38,45 +41,30 @@ function getClientInfo(req: Request) {
   };
 }
 
-function authMiddleware(req: AuthRequest, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader) return res.status(401).json({ message: 'Missing token' });
-  const token = authHeader.split(' ')[1];
-  try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-    req.user = decoded;
-    next();
-  } catch {
-    return res.status(401).json({ message: 'Invalid token' });
-  }
+function publicDeviceId(deviceId: string) {
+  return createHash('sha256').update(deviceId).digest('hex');
 }
 
 export async function registerRoutes(app: Express): Promise<Server> {
+  const sessions = createSessions(process.env.JWT_SECRET, process.env.NODE_ENV === 'production');
+  const authMiddleware = sessions.authenticate;
+  app.use('/api', parseCookies);
+  app.post('/api/users/logout', sessions.logout);
+
+  async function pendingUser(req: Request, userId: number) {
+    const channel = sessions.pendingChannel(req, userId);
+    if (!channel) return null;
+    const user = await storage.get2FASettings(userId);
+    if (!user?.two_factor_enabled || user.id !== userId || user.two_factor_channel !== channel) return null;
+    return user;
+  }
+
   // Mount auth routes
   app.use('/api/auth', authRoutes);
   
   // Mount admin routes
   app.use('/api/admin/stats', adminStatsRoutes);
 
-  // Get groups the current user is a member of
-  app.get('/api/groups/my', authMiddleware, async (req: AuthRequest, res: Response) => {
-    try {
-      const groups = await storage.getGroupsForUser(req.user.id);
-      res.json(groups);
-    } catch (err) {
-      res.status(500).json({ message: 'Error fetching my groups', error: (err as Error).message });
-    }
-  });
-
-  // Join a group
-  app.post('/api/groups/:id/join', authMiddleware, async (req: AuthRequest, res: Response) => {
-    try {
-      await storage.joinGroup(req.user.id, Number(req.params.id));
-      res.json({ success: true });
-    } catch (err) {
-      res.status(500).json({ message: 'Error joining group', error: (err as Error).message });
-    }
-  });
   // Auth/OTP routes
   
   // Send OTP with hardened security
@@ -87,6 +75,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Validate input
       const validatedData = sendOtpSchema.parse(req.body);
       const { email, phone, channel, purpose } = validatedData;
+      if (purpose === 'login') {
+        return res.status(400).json({ message: 'Request a login code through two-factor authentication.' });
+      }
       
       const contactInfo = channel === 'email' ? email : phone;
       if (!contactInfo) {
@@ -103,7 +94,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const dailyLimit = 10; // configurable
       
       if (!OtpSecurity.checkDailyLimit(dailyCount, dailyLimit)) {
-        await auditLogger.logRateLimit(`daily:${contactInfo}:${channel}`, {
+        await auditLogger.logRateLimit(`daily:${channel}`, {
           ...clientInfo,
           details: { dailyCount, dailyLimit, contactInfo: auditLogger['maskContactInfo'](contactInfo) }
         });
@@ -156,20 +147,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
 
       // Send OTP
-      let sendSuccess = false;
+      let sendSuccess: boolean;
       try {
-        if (channel === 'email') {
-          await notifier.sendOtpEmail(contactInfo, otp);
-          sendSuccess = true;
-        } else if (channel === 'sms') {
-          await notifier.sendOtpSms(contactInfo, otp);
-          sendSuccess = true;
-        }
-      } catch (sendError) {
-        console.error(`Failed to send ${channel} OTP:`, sendError);
-        // Fallback to console logging for development
-        console.log(`📧 ${channel.toUpperCase()} OTP for ${contactInfo}: ${otp}`);
-        sendSuccess = true; // Consider console logging as success for development
+        await notifier.sendOtp(channel, contactInfo, otp);
+        sendSuccess = true;
+      } catch {
+        sendSuccess = false;
       }
 
       if (sendSuccess) {
@@ -200,18 +183,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
     } catch (err) {
-      console.error('Send OTP error:', err);
-      
       await auditLogger.log(
         AuditAction.OTP_SEND,
         AuditStatus.FAILURE,
-        { ...clientInfo, details: { error: (err as Error).message } }
+        { ...clientInfo, details: { error: 'OTP request failed' } }
       );
 
-      res.status(500).json({ 
-        message: 'An error occurred. Please try again.',
-        ...(process.env.NODE_ENV === 'development' && { error: (err as Error).message })
-      });
+      res.status(err instanceof ZodError ? 400 : 500).json({ message: 'Unable to request a code.' });
     }
   });
 
@@ -222,7 +200,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { name, email, phone, password_hash, otp_code, otp_type, purpose = 'signup' } = req.body;
       
-      if (!name || !email || !password_hash || !otp_code || !otp_type) {
+        if (purpose !== 'signup' || (otp_type !== 'email' && otp_type !== 'sms') ||
+          !name || !email || !password_hash || !otp_code) {
         await auditLogger.log(
           AuditAction.OTP_VERIFY_FAIL,
           AuditStatus.FAILURE,
@@ -318,7 +297,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         await auditLogger.log(
           AuditAction.USER_REGISTER,
           AuditStatus.FAILURE,
-          { ...clientInfo, details: { error: 'Email already exists', email } }
+          { ...clientInfo, details: { error: 'Email already exists' } }
         );
         return res.status(409).json({ message: 'An account with this email already exists' });
       }
@@ -360,62 +339,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       setImmediate(async () => {
         try {
           await notifier.sendWelcomeEmail(user.email, user.name);
-        } catch (welcomeError) {
-          console.error('Failed to send welcome email:', welcomeError);
+        } catch {
+          console.error('Failed to send welcome email');
         }
       });
 
-      // Generate JWT token
-      const token = jwt.sign(
-        { id: user.id, email: user.email }, 
-        JWT_SECRET, 
-        { expiresIn: '7d' }
-      );
-
-      res.json({
-        success: true,
-        token,
-        user: {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          phone: user.phone,
-          avatar_url: user.avatar_url,
-          is_verified: user.is_verified
-        }
-      });
-    } catch (err) {
-      console.error('OTP verification and registration error:', err);
-      
+      return sessions.complete(res, user);
+    } catch {
       await auditLogger.log(
         AuditAction.OTP_VERIFY_FAIL,
         AuditStatus.FAILURE,
-        { ...clientInfo, details: { error: (err as Error).message } }
+        { ...clientInfo, details: { error: 'Registration failed' } }
       );
 
       res.status(500).json({
-        message: 'An error occurred during verification. Please try again.',
-        ...(process.env.NODE_ENV === 'development' && { error: (err as Error).message })
+        message: 'An error occurred during verification. Please try again.'
       });
-    }
-  });
-
-  // Users
-
-  // Signup (register)
-  app.post('/api/users', async (req: Request, res: Response) => {
-    try {
-      const { name, email, password_hash, avatar_url } = req.body;
-      if (!name || !email || !password_hash) return res.status(400).json({ message: 'Missing fields' });
-      const hashed = await bcrypt.hash(password_hash, 10);
-      const user = await storage.createUser({ name, email, password_hash: hashed, avatar_url });
-      res.json({ id: user.id, name: user.name, email: user.email });
-    } catch (err) {
-      console.error('Signup failed:', err);
-      if (err instanceof Error && err.stack) {
-        console.error('Stack trace:', err.stack);
-      }
-      res.status(500).json({ message: 'Signup failed', error: (err as Error).message });
     }
   });
 
@@ -476,15 +415,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 userId: user.id,
                 details: { 
                   email: auditLogger.maskEmail(email),
-                  deviceId: trustedDeviceId,
                   skipped2FA: true
                 } 
               }
             );
 
-            // Complete login without 2FA (trusted device)
-            const token = jwt.sign({ id: user.id, email: user.email }, JWT_SECRET, { expiresIn: '7d' });
-            
             await auditLogger.log(
               AuditAction.USER_LOGIN,
               AuditStatus.SUCCESS,
@@ -498,19 +433,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
               }
             );
 
-            return res.json({ 
-              token, 
-              user: { 
-                id: user.id, 
-                name: user.name, 
-                email: user.email, 
-                avatar_url: user.avatar_url,
-                two_factor_enabled: user.two_factor_enabled 
-              } 
-            });
+            return sessions.complete(res, user);
           }
         }
 
+        if (user.two_factor_channel !== 'email' && user.two_factor_channel !== 'sms') {
+          return res.status(400).json({ message: 'No valid two-factor channel configured.' });
+        }
         await auditLogger.log(
           'login_2fa_required',
           AuditStatus.SUCCESS,
@@ -524,17 +453,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           }
         );
 
-        return res.json({
-          require_otp: true,
-          user_id: user.id,
-          two_factor_channel: user.two_factor_channel,
-          message: 'Two-factor authentication required. Please verify your identity.'
-        });
+        return sessions.beginChallenge(res, user.id, user.two_factor_channel);
       }
 
-      // Complete login without 2FA
-      const token = jwt.sign({ id: user.id, email: user.email }, JWT_SECRET, { expiresIn: '7d' });
-      
       await auditLogger.log(
         AuditAction.USER_LOGIN,
         AuditStatus.SUCCESS,
@@ -545,39 +466,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       );
 
-      res.json({ 
-        token, 
-        user: { 
-          id: user.id, 
-          name: user.name, 
-          email: user.email, 
-          avatar_url: user.avatar_url,
-          two_factor_enabled: user.two_factor_enabled 
-        } 
-      });
-
+      return sessions.complete(res, user);
     } catch (error) {
-      console.error('Login failed:', error);
-      
       await auditLogger.log(
         AuditAction.USER_LOGIN_FAIL,
         AuditStatus.FAILURE,
-        { 
-          ...clientInfo, 
-          details: { error: (error as Error).message } 
-        }
+        { ...clientInfo, details: { error: 'Login failed' } }
       );
 
-      if (error instanceof Error && error.message.includes('validation')) {
+      if (error instanceof ZodError) {
         res.status(400).json({
           error: 'Validation error',
           message: 'Please provide valid email and password.'
         });
       } else {
-        res.status(500).json({ 
-          message: 'Login failed', 
-          error: (error as Error).message 
-        });
+        res.status(500).json({ message: 'Login failed' });
       }
     }
   });
@@ -589,35 +492,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       // Validate request body
       const validatedData = twoFactorRequestSchema.parse(req.body);
-      const { userId, channel } = validatedData;
+      const { userId } = validatedData;
 
-      // Get user 2FA settings
-      const user = await storage.get2FASettings(userId);
-      if (!user || !user.two_factor_enabled) {
+      const user = await pendingUser(req, userId);
+      if (!user) {
         await auditLogger.log(
           AuditAction.OTP_SEND,
           AuditStatus.FAILURE,
           { 
             ...clientInfo, 
-            userId,
-            details: { error: '2FA not enabled for user' },
+            details: { error: 'Pending login required' },
             purpose: AuditPurpose.LOGIN
           }
         );
-        return res.status(400).json({ 
-          error: 'Two-factor authentication not enabled',
-          message: 'Please enable 2FA in your account settings first.'
-        });
+        return res.status(401).json({ message: 'Please sign in again.' });
       }
 
-      // Use provided channel or user's preferred channel
-      const otpChannel = channel || user.two_factor_channel;
-      if (!otpChannel) {
-        return res.status(400).json({ 
-          error: 'No 2FA channel configured',
-          message: 'Please configure a 2FA method in your account settings.'
-        });
-      }
+      const otpChannel = user.two_factor_channel;
 
       // Check daily 2FA limit
       const dailyCount = await storage.get2FACount(userId, 24);
@@ -677,11 +568,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Send OTP
       try {
-        if (otpChannel === 'email') {
-          await notifier.sendOtpEmail(contactInfo, otp);
-        } else {
-          await notifier.sendOtpSms(contactInfo, otp);
-        }
+        await notifier.sendOtp(otpChannel, contactInfo, otp);
 
         await auditLogger.log(
           AuditAction.OTP_SEND,
@@ -705,9 +592,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           expiresIn: 300 // 5 minutes
         });
 
-      } catch (sendError) {
-        console.error('Failed to send 2FA OTP:', sendError);
-        
+      } catch {
         await auditLogger.log(
           AuditAction.OTP_SEND,
           AuditStatus.FAILURE,
@@ -727,19 +612,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
     } catch (error) {
-      console.error('2FA request error:', error);
-      
       await auditLogger.log(
         AuditAction.OTP_SEND,
         AuditStatus.FAILURE,
         { 
           ...clientInfo, 
-          details: { error: (error as Error).message },
+          details: { error: '2FA request failed' },
           purpose: AuditPurpose.LOGIN
         }
       );
 
-      if (error instanceof Error && error.message.includes('validation')) {
+      if (error instanceof ZodError) {
         res.status(400).json({
           error: 'Validation error',
           message: 'Invalid request data.'
@@ -762,23 +645,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const validatedData = loginWith2FASchema.parse(req.body);
       const { userId, otp, trustDevice } = validatedData;
 
-      // Get user info
-      const user = await storage.get2FASettings(userId);
-      if (!user || !user.two_factor_enabled) {
+      const user = await pendingUser(req, userId);
+      if (!user) {
         await auditLogger.log(
           AuditAction.OTP_VERIFY_FAIL,
           AuditStatus.FAILURE,
           { 
             ...clientInfo, 
-            userId,
-            details: { error: '2FA not enabled' },
+            details: { error: 'Pending login required' },
             purpose: AuditPurpose.LOGIN
           }
         );
-        return res.status(400).json({ 
-          error: 'Two-factor authentication not configured',
-          message: 'Please enable 2FA in your account settings.'
-        });
+        return res.status(401).json({ message: 'Please sign in again.' });
       }
 
       const contactInfo = user.two_factor_channel === 'email' ? user.email : user.phone;
@@ -791,7 +669,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Get OTP record
       const otpRecord = await storage.getOtpRecord(contactInfo, user.two_factor_channel, 'login');
-      if (!otpRecord) {
+      if (!otpRecord || otpRecord.user_id !== userId) {
         await auditLogger.log(
           AuditAction.OTP_VERIFY_FAIL,
           AuditStatus.FAILURE,
@@ -861,8 +739,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
                   }
                 }
               );
-            } catch (emailError) {
-              console.error('Failed to send suspicious activity alert:', emailError);
+            } catch {
+              console.error('Failed to send suspicious activity alert');
             }
           }, 1000);
         }
@@ -893,8 +771,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 user.name,
                 '15 minutes'
               );
-            } catch (emailError) {
-              console.error('Failed to send lockout notification:', emailError);
+            } catch {
+              console.error('Failed to send lockout notification');
             }
           }, 1000);
 
@@ -915,15 +793,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await storage.clearOtpRecord(contactInfo, user.two_factor_channel, 'login');
       await storage.update2FASuccess(userId);
 
-      // Generate JWT token
-      const token = jwt.sign({ id: user.id, email: user.email }, JWT_SECRET, { expiresIn: '7d' });
-
       // Create trusted device if requested
       let trustedDeviceId = null;
       if (trustDevice) {
         try {
-          const crypto = require('crypto');
-          trustedDeviceId = crypto.randomUUID();
+          trustedDeviceId = randomUUID();
           
           await storage.createTrustedDevice(
             userId,
@@ -938,6 +812,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             httpOnly: true,
             secure: process.env.NODE_ENV === 'production',
             sameSite: 'strict',
+            path: '/',
             maxAge: 30 * 24 * 60 * 60 * 1000 // 30 days
           });
 
@@ -946,16 +821,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
             AuditStatus.SUCCESS,
             { 
               ...clientInfo, 
-              userId,
-              details: { 
-                deviceId: trustedDeviceId,
-                deviceName: req.headers['user-agent'] || 'Unknown Device'
-              }
+              userId
             }
           );
-        } catch (deviceError) {
-          console.error('Error creating trusted device:', deviceError);
-          // Don't fail the login, just log the error
+        } catch {
+          trustedDeviceId = null;
+          console.error('Error creating trusted device');
         }
       }
 
@@ -988,33 +859,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       );
 
-      res.json({
-        success: true,
-        token,
-        user: {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          two_factor_enabled: user.two_factor_enabled
-        },
-        trustedDevice: !!trustedDeviceId,
-        message: 'Login successful'
-      });
-
+      return sessions.complete(res, user);
     } catch (error) {
-      console.error('2FA verification error:', error);
-      
       await auditLogger.log(
         AuditAction.OTP_VERIFY_FAIL,
         AuditStatus.FAILURE,
         { 
           ...clientInfo, 
-          details: { error: (error as Error).message },
+          details: { error: '2FA verification failed' },
           purpose: AuditPurpose.LOGIN
         }
       );
 
-      if (error instanceof Error && error.message.includes('validation')) {
+      if (error instanceof ZodError) {
         res.status(400).json({
           error: 'Validation error',
           message: 'Invalid request data.'
@@ -1028,14 +885,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Get current user (used by frontend for auto-login)
+  app.get('/api/session', async (req, res, next) => {
+    const identity = sessions.currentIdentity(req);
+    try {
+      const user = identity ? await storage.getUser(identity.id) : null;
+      res.json({ user: user ? publicUser(user) : null });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   app.get('/api/users/me', authMiddleware, async (req: AuthRequest, res: Response) => {
     try {
-      const user = await storage.getUser(req.user.id);
+      const user = await storage.getUser(accountId(req));
       if (!user) return res.status(404).json({ message: 'User not found' });
-      res.json({ id: user.id, name: user.name, email: user.email, avatar_url: user.avatar_url });
-    } catch (err) {
-      res.status(500).json({ message: 'Error fetching current user', error: (err as Error).message });
+      res.json(publicUser(user));
+    } catch {
+      res.status(500).json({ message: 'Error fetching current user' });
     }
   });
 
@@ -1044,7 +910,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Get 2FA settings for current user
   app.get('/api/users/me/2fa', authMiddleware, async (req: AuthRequest, res: Response) => {
     try {
-      const settings = await storage.get2FASettings(req.user.id);
+      const settings = await storage.get2FASettings(accountId(req));
       if (!settings) {
         return res.status(404).json({ message: 'User not found' });
       }
@@ -1056,9 +922,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         last_2fa_at: settings.last_2fa_at,
         phone: settings.phone ? `***-***-${settings.phone.slice(-4)}` : null // Masked phone
       });
-    } catch (error) {
-      console.error('Error fetching 2FA settings:', error);
-      res.status(500).json({ message: 'Error fetching 2FA settings', error: (error as Error).message });
+    } catch {
+      res.status(500).json({ message: 'Error fetching 2FA settings' });
     }
   });
 
@@ -1071,23 +936,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const validatedData = backupCodeVerifySchema.parse(req.body);
       const { userId, backupCode } = validatedData;
 
-      // Get user info
-      const user = await storage.get2FASettings(userId);
-      if (!user || !user.two_factor_enabled) {
+      const user = await pendingUser(req, userId);
+      if (!user) {
         await auditLogger.log(
           'backup_code_verify_fail',
           AuditStatus.FAILURE,
           { 
             ...clientInfo, 
-            userId,
-            details: { error: '2FA not enabled' },
+            details: { error: 'Pending login required' },
             purpose: AuditPurpose.LOGIN
           }
         );
-        return res.status(400).json({ 
-          error: 'Two-factor authentication not configured',
-          message: 'Please enable 2FA in your account settings.'
-        });
+        return res.status(401).json({ message: 'Please sign in again.' });
       }
 
       // Verify backup code
@@ -1114,8 +974,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      // Success! Generate JWT token
-      const token = jwt.sign({ id: user.id, email: user.email }, JWT_SECRET, { expiresIn: '7d' });
       await storage.update2FASuccess(userId);
 
       await auditLogger.log(
@@ -1145,32 +1003,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       );
 
-      res.json({
-        success: true,
-        token,
-        user: {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          two_factor_enabled: user.two_factor_enabled
-        },
-        message: 'Login successful with backup code'
-      });
-
+      return sessions.complete(res, user);
     } catch (error) {
-      console.error('Backup code verification error:', error);
-      
       await auditLogger.log(
         'backup_code_verify_fail',
         AuditStatus.FAILURE,
         { 
           ...clientInfo, 
-          details: { error: (error as Error).message },
+          details: { error: 'Backup code verification failed' },
           purpose: AuditPurpose.LOGIN
         }
       );
 
-      if (error instanceof Error && error.message.includes('validation')) {
+      if (error instanceof ZodError) {
         res.status(400).json({
           error: 'Validation error',
           message: 'Invalid request data.'
@@ -1187,7 +1032,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Get backup codes for current user
   app.get('/api/users/me/2fa/backup-codes', authMiddleware, async (req: AuthRequest, res: Response) => {
     try {
-      const unusedCount = await storage.getUnusedBackupCodeCount(req.user.id);
+      const unusedCount = await storage.getUnusedBackupCodeCount(accountId(req));
       
       res.json({
         unusedCount,
@@ -1195,12 +1040,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           ? `You have ${unusedCount} unused backup codes remaining.`
           : 'No backup codes available. Generate new ones to ensure account recovery.'
       });
-    } catch (error) {
-      console.error('Error fetching backup codes info:', error);
-      res.status(500).json({ 
-        message: 'Error fetching backup codes information', 
-        error: (error as Error).message 
-      });
+    } catch {
+      res.status(500).json({ message: 'Error fetching backup codes information' });
     }
   });
 
@@ -1210,7 +1051,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     
     try {
       // Check if user has 2FA enabled
-      const user = await storage.get2FASettings(req.user.id);
+      const user = await storage.get2FASettings(accountId(req));
       if (!user || !user.two_factor_enabled) {
         return res.status(400).json({
           error: '2FA not enabled',
@@ -1219,13 +1060,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Generate 8 backup codes
-      const crypto = require('crypto');
       const backupCodes = Array.from({ length: 8 }, () => {
-        return crypto.randomBytes(4).toString('hex').toUpperCase();
+        return randomBytes(4).toString('hex').toUpperCase();
       });
 
       // Store hashed backup codes
-      const success = await storage.generateBackupCodes(req.user.id, backupCodes);
+      const success = await storage.generateBackupCodes(accountId(req), backupCodes);
       
       if (!success) {
         throw new Error('Failed to generate backup codes');
@@ -1236,7 +1076,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         AuditStatus.SUCCESS,
         { 
           ...clientInfo, 
-          userId: req.user.id,
+          userId: accountId(req),
           details: { 
             email: auditLogger.maskEmail(user.email),
             codeCount: backupCodes.length
@@ -1251,34 +1091,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
         warning: 'These codes can be used to access your account if you lose access to your 2FA device.'
       });
 
-    } catch (error) {
-      console.error('Error generating backup codes:', error);
-      
+    } catch {
       await auditLogger.log(
         'backup_codes_generation_failed',
         AuditStatus.FAILURE,
         { 
           ...clientInfo, 
-          userId: req.user.id,
-          details: { error: (error as Error).message }
+          userId: accountId(req),
+          details: { error: 'Backup code generation failed' }
         }
       );
 
-      res.status(500).json({ 
-        message: 'Error generating backup codes', 
-        error: (error as Error).message 
-      });
+      res.status(500).json({ message: 'Error generating backup codes' });
     }
   });
 
   // Trusted device management
   app.get('/api/users/me/trusted-devices', authMiddleware, async (req: AuthRequest, res: Response) => {
     try {
-      const devices = await storage.getUserTrustedDevices(req.user.id);
+      const devices = await storage.getUserTrustedDevices(accountId(req));
       
       res.json({
-        devices: devices.map((device: any) => ({
-          deviceId: device.device_id,
+        devices: devices.map(device => ({
+          deviceId: publicDeviceId(device.device_id),
           deviceName: device.device_name,
           ipAddress: device.ip_address,
           createdAt: device.created_at,
@@ -1286,12 +1121,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
           expiresAt: device.expires_at
         }))
       });
-    } catch (error) {
-      console.error('Error fetching trusted devices:', error);
-      res.status(500).json({ 
-        message: 'Error fetching trusted devices', 
-        error: (error as Error).message 
-      });
+    } catch {
+      res.status(500).json({ message: 'Error fetching trusted devices' });
     }
   });
 
@@ -1301,7 +1132,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     
     try {
       const { deviceId } = req.params;
-      const success = await storage.revokeTrustedDevice(req.user.id, deviceId);
+      const devices = await storage.getUserTrustedDevices(accountId(req));
+      const device = devices.find((entry: { device_id: string }) => publicDeviceId(entry.device_id) === deviceId);
+      const success = device && await storage.revokeTrustedDevice(accountId(req), device.device_id);
       
       if (!success) {
         return res.status(404).json({
@@ -1315,8 +1148,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         AuditStatus.SUCCESS,
         { 
           ...clientInfo, 
-          userId: req.user.id,
-          details: { deviceId }
+          userId: accountId(req)
         }
       );
 
@@ -1325,12 +1157,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         message: 'Trusted device revoked successfully.'
       });
 
-    } catch (error) {
-      console.error('Error revoking trusted device:', error);
-      res.status(500).json({ 
-        message: 'Error revoking trusted device', 
-        error: (error as Error).message 
-      });
+    } catch {
+      res.status(500).json({ message: 'Error revoking trusted device' });
     }
   });
 
@@ -1358,7 +1186,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           });
         }
 
-        const updatedUser = await storage.enable2FA((req as AuthRequest).user.id, channel, phone);
+        const updatedUser = await storage.enable2FA(accountId(req), channel, phone);
         if (!updatedUser) {
           throw new Error('Failed to enable 2FA');
         }
@@ -1368,7 +1196,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           AuditStatus.SUCCESS,
           { 
             ...clientInfo, 
-            userId: (req as AuthRequest).user.id,
+            userId: accountId(req),
             details: { 
               channel,
               phone: phone ? auditLogger.maskContactInfo(phone) : undefined
@@ -1385,7 +1213,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       } else {
         // Disable 2FA
-        const updatedUser = await storage.disable2FA((req as AuthRequest).user.id);
+        const updatedUser = await storage.disable2FA(accountId(req));
         if (!updatedUser) {
           throw new Error('Failed to disable 2FA');
         }
@@ -1395,8 +1223,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           AuditStatus.SUCCESS,
           { 
             ...clientInfo, 
-            userId: (req as AuthRequest).user.id,
-            details: { previousChannel: req.body.previousChannel }
+            userId: accountId(req)
           }
         );
 
@@ -1408,19 +1235,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
     } catch (error) {
-      console.error('Error updating 2FA settings:', error);
-      
       await auditLogger.log(
         'user_2fa_change_failed',
         AuditStatus.FAILURE,
         { 
           ...clientInfo, 
-          userId: (req as AuthRequest).user.id,
-          details: { error: (error as Error).message }
+          userId: accountId(req),
+          details: { error: '2FA settings update failed' }
         }
       );
 
-      if (error instanceof Error && error.message.includes('validation')) {
+      if (error instanceof ZodError) {
         res.status(400).json({
           error: 'Validation error',
           message: 'Invalid 2FA configuration data.'
@@ -1438,210 +1263,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const user = await storage.getUser(Number(req.params.id));
       if (!user) return res.status(404).json({ message: 'User not found' });
-      res.json(user);
-    } catch (err) {
-      res.status(500).json({ message: 'Error fetching user', error: (err as Error).message });
+      const { id, name, avatar_url, created_at } = user;
+      res.json({ id, name, avatar_url, created_at });
+    } catch {
+      res.status(500).json({ message: 'Error fetching user' });
     }
   });
 
-  // Internships
-  app.get('/api/internships', async (req: Request, res: Response) => {
-    try {
-      const filters = {
-        type: req.query.type as string,
-        domain: req.query.domain as string,
-        location: req.query.location as string,
-        limit: req.query.limit ? Number(req.query.limit) : undefined
-      };
-      const internships = await storage.getInternships(filters);
-      res.json(internships);
-    } catch (err) {
-      res.status(500).json({ message: 'Error fetching internships', error: (err as Error).message });
-    }
-  });
-
-  app.post('/api/internships', authMiddleware, async (req: AuthRequest, res: Response) => {
-    try {
-      const internshipData = {
-        ...req.body,
-        created_by: req.user.id
-      };
-      const internship = await storage.createInternship(internshipData);
-      res.json(internship);
-    } catch (err) {
-      res.status(500).json({ message: 'Error creating internship', error: (err as Error).message });
-    }
-  });
-
-  // Companies
-  app.get('/api/companies', async (req: Request, res: Response) => {
-    try {
-      const companies = await storage.getCompanies();
-      res.json(companies);
-    } catch (err) {
-      res.status(500).json({ message: 'Error fetching companies', error: (err as Error).message });
-    }
-  });
-
-  app.post('/api/companies', authMiddleware, async (req: AuthRequest, res: Response) => {
-    try {
-      const company = await storage.createCompany(req.body);
-      res.json(company);
-    } catch (err) {
-      res.status(500).json({ message: 'Error creating company', error: (err as Error).message });
-    }
-  });
-
-  // Forums (Real Talks)
-  app.get('/api/forums', async (req: Request, res: Response) => {
-    try {
-      const forumId = req.query.forum_id ? Number(req.query.forum_id) : undefined;
-      const limit = req.query.limit ? Number(req.query.limit) : undefined;
-      const posts = await storage.getForumReplies(forumId || 1, limit);
-      res.json(posts);
-    } catch (err) {
-      res.status(500).json({ message: 'Error fetching forum posts', error: (err as Error).message });
-    }
-  });
-
-  app.post('/api/forums', authMiddleware, async (req: AuthRequest, res: Response) => {
-    try {
-      const postData = {
-        title: req.body.title || 'Forum Post',
-        content: req.body.content,
-        category: req.body.category || 'general',
-        created_by: req.user.id
-      };
-      const post = await storage.createForumThread(postData);
-      res.json(post);
-    } catch (err) {
-      res.status(500).json({ message: 'Error creating forum post', error: (err as Error).message });
-    }
-  });
-
-  app.get('/api/forums/:id/posts', async (req: Request, res: Response) => {
-    try {
-      const posts = await storage.getForumReplies(Number(req.params.id));
-      res.json(posts);
-    } catch (err) {
-      res.status(500).json({ message: 'Error fetching forum posts', error: (err as Error).message });
-    }
-  });
-
-  app.post('/api/forums/:id/posts', authMiddleware, async (req: AuthRequest, res: Response) => {
-    try {
-      const postData = {
-        thread_id: Number(req.params.id),
-        content: req.body.content,
-        created_by: req.user.id
-      };
-      const post = await storage.createForumReply(postData);
-      res.json(post);
-    } catch (err) {
-      res.status(500).json({ message: 'Error creating forum post', error: (err as Error).message });
-    }
-  });
-
-  // Groups
-  app.get('/api/groups', async (req: Request, res: Response) => {
-    try {
-      const filters = {
-        category: req.query.category as string,
-        privacy: req.query.privacy as string,
-        limit: req.query.limit ? Number(req.query.limit) : undefined
-      };
-      const groups = await storage.getGroups(filters);
-      res.json(groups);
-    } catch (err) {
-      res.status(500).json({ message: 'Error fetching groups', error: (err as Error).message });
-    }
-  });
-
-  app.post('/api/groups', authMiddleware, async (req: AuthRequest, res: Response) => {
-    try {
-      const groupData = {
-        ...req.body,
-        created_by: req.user.id
-      };
-      const group = await storage.createGroup(groupData);
-      res.json(group);
-    } catch (err) {
-      res.status(500).json({ message: 'Error creating group', error: (err as Error).message });
-    }
-  });
-
-  // Events
-  app.get('/api/events', async (req: Request, res: Response) => {
-    try {
-      const filters = {
-        event_type: req.query.event_type as string,
-        limit: req.query.limit ? Number(req.query.limit) : undefined
-      };
-      const events = await storage.getEvents(filters);
-      res.json(events);
-    } catch (err) {
-      res.status(500).json({ message: 'Error fetching events', error: (err as Error).message });
-    }
-  });
-
-  app.post('/api/events', authMiddleware, async (req: AuthRequest, res: Response) => {
-    try {
-      const eventData = {
-        ...req.body,
-        created_by: req.user.id
-      };
-      const event = await storage.createEvent(eventData);
-      res.json(event);
-    } catch (err) {
-      res.status(500).json({ message: 'Error creating event', error: (err as Error).message });
-    }
-  });
-
-  // Resources
-  app.get('/api/resources', async (req: Request, res: Response) => {
-    try {
-      const filters = {
-        category: req.query.category as string,
-        resource_type: req.query.resource_type as string,
-        limit: req.query.limit ? Number(req.query.limit) : undefined
-      };
-      const resources = await storage.getResources(filters);
-      res.json(resources);
-    } catch (err) {
-      res.status(500).json({ message: 'Error fetching resources', error: (err as Error).message });
-    }
-  });
-
-  app.post('/api/resources', authMiddleware, async (req: AuthRequest, res: Response) => {
-    try {
-      const resourceData = {
-        ...req.body,
-        posted_by: req.user.id
-      };
-      const resource = await storage.createResource(resourceData);
-      res.json(resource);
-    } catch (err) {
-      res.status(500).json({ message: 'Error creating resource', error: (err as Error).message });
-    }
-  });
-
-  // Search endpoint
-  app.get('/api/search', async (req: Request, res: Response) => {
-    try {
-      const query = req.query.q as string;
-      const type = req.query.type as string;
-      const limit = req.query.limit ? Number(req.query.limit) : 20;
-      
-      if (!query) {
-        return res.status(400).json({ message: 'Search query is required' });
-      }
-      
-      const results = await storage.searchContent(query, type, limit);
-      res.json(results);
-    } catch (err) {
-      res.status(500).json({ message: 'Error searching content', error: (err as Error).message });
-    }
-  });
+  const { registerCampusRoutes } = await import('./src/routes/campus');
+  registerCampusRoutes(app, authMiddleware, storage);
 
   const httpServer = createServer(app);
   return httpServer;

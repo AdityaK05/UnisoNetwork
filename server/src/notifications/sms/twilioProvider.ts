@@ -1,68 +1,34 @@
 import twilio from 'twilio';
-import { SmsProvider, SmsPayload } from '../types';
+import type { SmsProvider, SmsPayload } from '../types';
 
 export class TwilioProvider implements SmsProvider {
   private client: twilio.Twilio | null = null;
-  private fromNumber: string;
-  private accountSid: string;
-  private authToken: string;
-
-  constructor(accountSid: string, authToken: string, fromNumber: string) {
-    this.accountSid = accountSid;
-    this.authToken = authToken;
-    this.fromNumber = fromNumber;
-
-    if (accountSid && authToken) {
-      this.client = twilio(accountSid, authToken);
-    }
-  }
+  constructor(
+    private readonly accountSid: string,
+    private readonly authToken: string,
+    private readonly fromNumber: string,
+  ) {}
 
   async send(payload: SmsPayload): Promise<void> {
-    if (!this.client) {
-      console.warn('⚠️  Twilio credentials not configured, skipping SMS send:', {
-        to: payload.to,
-        body: payload.body.substring(0, 50) + '...'
-      });
-      return;
-    }
-
-    if (!this.fromNumber) {
-      throw new Error('TWILIO_FROM_NUMBER environment variable is required for Twilio');
-    }
+    if (!this.accountSid?.trim()) throw new Error('TWILIO_ACCOUNT_SID is required for Twilio');
+    if (!this.authToken?.trim()) throw new Error('TWILIO_AUTH_TOKEN is required for Twilio');
+    if (!this.fromNumber?.trim()) throw new Error('TWILIO_FROM_NUMBER is required for Twilio');
 
     try {
+      this.client ??= twilio(this.accountSid, this.authToken, { logLevel: 'error' });
       const message = await this.client.messages.create({
         body: payload.body,
         from: this.fromNumber,
         to: payload.to
       });
-
-      console.log(`✅ SMS sent successfully to ${payload.to}`, {
-        messageId: message.sid,
-        status: message.status,
-        direction: message.direction
-      });
-    } catch (error: any) {
-      // Enhanced error handling for Twilio
-      let errorMessage = 'Failed to send SMS via Twilio';
-      
-      if (error.code) {
-        // Twilio error codes provide specific information
-        errorMessage = `Twilio Error ${error.code}: ${error.message}`;
-      } else if (error.message) {
-        errorMessage = `Twilio Error: ${error.message}`;
+      if (message.sid && !message.errorCode &&
+          ['accepted', 'scheduled', 'queued', 'sending', 'sent', 'delivered', 'read'].includes(message.status)) {
+        return;
       }
-
-      console.error('❌ Twilio SMS send failed:', {
-        error: errorMessage,
-        to: payload.to,
-        code: error.code,
-        status: error.status,
-        moreInfo: error.moreInfo
-      });
-
-      throw new Error(errorMessage);
+    } catch {
+      throw new Error('Twilio SMS submission failed');
     }
+    throw new Error('Twilio did not accept the SMS');
   }
 
   // Utility method to validate phone number format

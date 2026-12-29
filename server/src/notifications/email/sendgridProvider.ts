@@ -1,75 +1,26 @@
 import sgMail from '@sendgrid/mail';
-import { EmailProvider, EmailPayload } from '../types';
+import type { EmailProvider, EmailPayload } from '../types';
 
 export class SendGridProvider implements EmailProvider {
-  private apiKey: string;
-  private fromEmail: string;
-
-  constructor(apiKey: string, fromEmail: string) {
-    this.apiKey = apiKey;
-    this.fromEmail = fromEmail;
-    
-    if (apiKey) {
-      sgMail.setApiKey(apiKey);
-    }
-  }
+  constructor(private readonly apiKey: string, private readonly fromEmail: string) {}
 
   async send(payload: EmailPayload): Promise<void> {
-    if (!this.apiKey) {
-      console.warn('⚠️  SendGrid API key not configured, skipping email send:', {
-        to: payload.to,
-        subject: payload.subject
-      });
-      return;
-    }
-
-    if (!this.fromEmail) {
-      throw new Error('FROM_EMAIL environment variable is required for SendGrid');
-    }
+    if (!this.apiKey?.trim()) throw new Error('SENDGRID_API_KEY is required for SendGrid');
+    if (!this.fromEmail?.trim()) throw new Error('FROM_EMAIL is required for SendGrid');
 
     try {
-      const msg = {
+      sgMail.setApiKey(this.apiKey);
+      const [response] = await sgMail.send({
         to: payload.to,
         from: this.fromEmail,
         subject: payload.subject,
-        content: [
-          {
-            type: 'text/plain',
-            value: payload.text || ''
-          },
-          ...(payload.html ? [{
-            type: 'text/html',
-            value: payload.html
-          }] : [])
-        ]
-      } as any;
-
-      const result = await sgMail.send(msg);
-      
-      console.log(`✅ Email sent successfully to ${payload.to}`, {
-        messageId: result[0]?.headers?.['x-message-id'],
-        statusCode: result[0]?.statusCode
+        text: payload.text || '',
+        html: payload.html,
       });
-    } catch (error: any) {
-      // Enhanced error handling for SendGrid
-      let errorMessage = 'Failed to send email via SendGrid';
-      
-      if (error.response?.body?.errors) {
-        const sgErrors = error.response.body.errors;
-        errorMessage = `SendGrid Error: ${sgErrors.map((e: any) => e.message).join(', ')}`;
-      } else if (error.message) {
-        errorMessage = `SendGrid Error: ${error.message}`;
-      }
-
-      console.error('❌ SendGrid email send failed:', {
-        error: errorMessage,
-        to: payload.to,
-        subject: payload.subject,
-        statusCode: error.code || error.response?.status,
-        response: error.response?.body
-      });
-
-      throw new Error(errorMessage);
+      if (response.statusCode === 202) return;
+    } catch {
+      throw new Error('SendGrid email submission failed');
     }
+    throw new Error('SendGrid did not accept the email');
   }
 }

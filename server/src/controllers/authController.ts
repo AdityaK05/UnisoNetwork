@@ -10,7 +10,8 @@ import { forgotPasswordSchema, resetPasswordSchema } from '../../../shared/schem
 const auditLogger = new AuditLogger(storage);
 
 // Environment variables
-const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:3000';
+const CLIENT_URL = (process.env.PUBLIC_SITE_URL?.trim() || process.env.CLIENT_URL?.trim() ||
+  `http://localhost:${process.env.PORT || 5000}`).replace(/\/+$/, '');
 const RESET_TOKEN_EXPIRY_MINUTES = 15; // 15 minutes
 const MAX_RESET_REQUESTS_PER_DAY = 5; // Maximum reset requests per email per day
 

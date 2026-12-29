@@ -1,6 +1,18 @@
-import { Request, Response, NextFunction } from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import { OtpSecurity } from '../security/otpSecurity';
-import { AuditLogger, AuditAction, AuditStatus } from '../models/AuditLog';
+import type { AuditLogger } from '../models/AuditLog';
+
+interface RateLimitStorage {
+  getRateLimit(key: string): Promise<{
+    requests: number;
+    window_start: Date | string;
+    expires_at: Date | string;
+  } | null>;
+  incrementRateLimit(key: string, windowStart: Date, expiresAt: Date): Promise<void>;
+  deleteRateLimit(key: string): Promise<void>;
+}
+
+type RateLimitAudit = Pick<AuditLogger, 'logRateLimit'>;
 
 export interface RateLimitConfig {
   windowMs: number;        // Time window in milliseconds
@@ -22,18 +34,17 @@ export interface RateLimitInfo {
   resetTime: Date;
 }
 
-/**
- * Rate limiting middleware with sliding window algorithm
- */
+interface RateLimitedRequest extends Request {
+  rateLimit?: RateLimitInfo;
+}
+
 export class RateLimit {
-  private config: Required<RateLimitConfig>;
-  private storage: any;
-  private auditLogger: AuditLogger;
+  private readonly config: Required<RateLimitConfig>;
 
   constructor(
     config: RateLimitConfig,
-    storage: any,
-    auditLogger: AuditLogger
+    private readonly storage: RateLimitStorage,
+    private readonly auditLogger: RateLimitAudit
   ) {
     this.config = {
       keyGenerator: (req: Request) => this.defaultKeyGenerator(req),
@@ -44,8 +55,6 @@ export class RateLimit {
       headers: true,
       ...config
     };
-    this.storage = storage;
-    this.auditLogger = auditLogger;
   }
 
   /**
@@ -81,17 +90,14 @@ export class RateLimit {
    * Create rate limit middleware
    */
   middleware() {
-    return async (req: Request, res: Response, next: NextFunction) => {
+    return async (req: RateLimitedRequest, res: Response, next: NextFunction) => {
       try {
         const key = this.config.keyGenerator(req);
         const now = new Date();
         
-        // Get current rate limit info
         const rateLimitInfo = await this.getRateLimitInfo(key, now);
-        
-        // Check if limit exceeded
-        if (rateLimitInfo.requests >= this.config.maxRequests) {
-          // Log rate limit exceeded
+
+        if (rateLimitInfo && rateLimitInfo.requests >= this.config.maxRequests) {
           await this.auditLogger.logRateLimit(key, {
             ipAddress: this.getClientIp(req),
             userAgent: this.getUserAgent(req),
@@ -104,7 +110,6 @@ export class RateLimit {
             }
           });
 
-          // Add rate limit headers
           if (this.config.headers) {
             this.addRateLimitHeaders(res, rateLimitInfo);
           }
@@ -116,110 +121,47 @@ export class RateLimit {
           });
         }
 
-        // Increment request count
-        await this.incrementCounter(key, now);
+        const expiresAt = new Date(now.getTime() + this.config.windowMs);
+        await this.storage.incrementRateLimit(key, now, expiresAt);
 
-        // Add rate limit headers
-        if (this.config.headers) {
-          const updatedInfo = {
+        if (rateLimitInfo) {
+          req.rateLimit = {
             ...rateLimitInfo,
-            requests: rateLimitInfo.requests + 1,
             remaining: Math.max(0, this.config.maxRequests - rateLimitInfo.requests - 1)
           };
-          this.addRateLimitHeaders(res, updatedInfo);
+          if (this.config.headers) {
+            this.addRateLimitHeaders(res, req.rateLimit);
+          }
         }
-
-        // Attach rate limit info to request for use in route handlers
-        (req as any).rateLimit = {
-          ...rateLimitInfo,
-          remaining: Math.max(0, this.config.maxRequests - rateLimitInfo.requests - 1)
-        };
-
-        next();
       } catch (error) {
         console.error('Rate limit middleware error:', error);
-        // Don't block requests if rate limiting fails
-        next();
       }
+      next();
     };
   }
 
   /**
    * Get current rate limit information
    */
-  private async getRateLimitInfo(key: string, now: Date): Promise<RateLimitInfo> {
+  private async getRateLimitInfo(key: string, now: Date): Promise<RateLimitInfo | null> {
     try {
       const existing = await this.storage.getRateLimit(key);
-      
-      if (!existing || now > new Date(existing.expires_at)) {
-        // No existing record or expired - create new window
-        const windowStart = now;
-        const expiresAt = new Date(now.getTime() + this.config.windowMs);
-        
-        return {
-          key,
-          requests: 0,
-          windowStart,
-          expiresAt,
-          remaining: this.config.maxRequests,
-          resetTime: expiresAt
-        };
-      }
+      const active = existing && now <= new Date(existing.expires_at) &&
+        now.getTime() - new Date(existing.window_start).getTime() < this.config.windowMs;
+      const requests = active ? existing.requests : 0;
+      const expiresAt = active ? new Date(existing.expires_at) : new Date(now.getTime() + this.config.windowMs);
 
-      // Check if we need to slide the window
-      const windowStart = new Date(existing.window_start);
-      const timeSinceStart = now.getTime() - windowStart.getTime();
-      
-      if (timeSinceStart >= this.config.windowMs) {
-        // Slide the window
-        const newWindowStart = now;
-        const newExpiresAt = new Date(now.getTime() + this.config.windowMs);
-        
-        return {
-          key,
-          requests: 0,
-          windowStart: newWindowStart,
-          expiresAt: newExpiresAt,
-          remaining: this.config.maxRequests,
-          resetTime: newExpiresAt
-        };
-      }
-
-      // Within current window
       return {
         key,
-        requests: existing.requests,
-        windowStart,
-        expiresAt: new Date(existing.expires_at),
-        remaining: Math.max(0, this.config.maxRequests - existing.requests),
-        resetTime: new Date(existing.expires_at)
+        requests,
+        windowStart: active ? new Date(existing.window_start) : now,
+        expiresAt,
+        remaining: Math.max(0, this.config.maxRequests - requests),
+        resetTime: expiresAt
       };
     } catch (error) {
       console.error('Error getting rate limit info:', error);
-      // Return permissive defaults on error
-      return {
-        key,
-        requests: 0,
-        windowStart: now,
-        expiresAt: new Date(now.getTime() + this.config.windowMs),
-        remaining: this.config.maxRequests,
-        resetTime: new Date(now.getTime() + this.config.windowMs)
-      };
-    }
-  }
-
-  /**
-   * Increment request counter
-   */
-  private async incrementCounter(key: string, now: Date): Promise<void> {
-    try {
-      const windowStart = now;
-      const expiresAt = new Date(now.getTime() + this.config.windowMs);
-      
-      await this.storage.incrementRateLimit(key, windowStart, expiresAt);
-    } catch (error) {
-      console.error('Error incrementing rate limit counter:', error);
-      // Don't throw - we don't want to block requests if rate limiting fails
+      return null;
     }
   }
 
@@ -251,12 +193,7 @@ export class RateLimit {
    * Get rate limit status for a key
    */
   async getRateLimitStatus(key: string): Promise<RateLimitInfo | null> {
-    try {
-      return await this.getRateLimitInfo(key, new Date());
-    } catch (error) {
-      console.error('Error getting rate limit status:', error);
-      return null;
-    }
+    return this.getRateLimitInfo(key, new Date());
   }
 }
 
@@ -264,7 +201,7 @@ export class RateLimit {
  * Pre-configured rate limiters for common use cases
  */
 export class RateLimiters {
-  static createOtpRequestLimiter(storage: any, auditLogger: AuditLogger): RateLimit {
+  static createOtpRequestLimiter(storage: RateLimitStorage, auditLogger: RateLimitAudit): RateLimit {
     return new RateLimit({
       windowMs: 15 * 60 * 1000, // 15 minutes
       maxRequests: 5, // 5 OTP requests per 15 minutes per IP
@@ -272,7 +209,7 @@ export class RateLimiters {
     }, storage, auditLogger);
   }
 
-  static createOtpVerifyLimiter(storage: any, auditLogger: AuditLogger): RateLimit {
+  static createOtpVerifyLimiter(storage: RateLimitStorage, auditLogger: RateLimitAudit): RateLimit {
     return new RateLimit({
       windowMs: 15 * 60 * 1000, // 15 minutes
       maxRequests: 20, // 20 verification attempts per 15 minutes per IP
@@ -280,7 +217,7 @@ export class RateLimiters {
     }, storage, auditLogger);
   }
 
-  static createApiLimiter(storage: any, auditLogger: AuditLogger): RateLimit {
+  static createApiLimiter(storage: RateLimitStorage, auditLogger: RateLimitAudit): RateLimit {
     return new RateLimit({
       windowMs: 15 * 60 * 1000, // 15 minutes
       maxRequests: 100, // 100 API requests per 15 minutes per IP
@@ -288,7 +225,7 @@ export class RateLimiters {
     }, storage, auditLogger);
   }
 
-  static createAuthLimiter(storage: any, auditLogger: AuditLogger): RateLimit {
+  static createAuthLimiter(storage: RateLimitStorage, auditLogger: RateLimitAudit): RateLimit {
     return new RateLimit({
       windowMs: 15 * 60 * 1000, // 15 minutes
       maxRequests: 10, // 10 auth attempts per 15 minutes per IP

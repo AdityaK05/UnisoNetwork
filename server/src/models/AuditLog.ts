@@ -1,13 +1,32 @@
 import { auditLogSchema } from '../../../shared/schema';
-import { z } from 'zod';
+import type { z } from 'zod';
 
 export type AuditLogData = z.infer<typeof auditLogSchema>;
+
+interface AuditLogRow {
+  id: number;
+  user_id: number | null;
+  action: string;
+  channel: string | null;
+  purpose: string | null;
+  status: AuditLogData['status'];
+  ip_address: string | null;
+  user_agent: string | null;
+  details: unknown;
+  timestamp: Date | string;
+}
+
+interface AuditStorage {
+  createAuditLog(data: AuditLogData): Promise<unknown>;
+  getUserAuditLogs(userId: number, limit: number, offset: number, actions?: string[]): Promise<AuditLogRow[]>;
+  getAuditLogsByActions(actions: string[], hours: number, limit: number): Promise<AuditLogRow[]>;
+}
 
 export interface AuditContext {
   userId?: number;
   ipAddress?: string;
   userAgent?: string;
-  details?: Record<string, any>;
+  details?: Record<string, unknown>;
   purpose?: AuditPurpose;
   channel?: AuditChannel;
 }
@@ -64,11 +83,7 @@ export enum AuditPurpose {
  * Audit logging service for security events
  */
 export class AuditLogger {
-  private storage: any; // Will be injected in constructor
-
-  constructor(storage: any) {
-    this.storage = storage;
-  }
+  constructor(private readonly storage: AuditStorage) {}
 
   /**
    * Log a security event
@@ -92,13 +107,7 @@ export class AuditLogger {
         details: context.details ? JSON.stringify(context.details) : undefined,
       };
 
-      // Validate data against schema
-      const validatedData = auditLogSchema.parse(auditData);
-
-      // Store in database
-      await this.storage.createAuditLog(validatedData);
-
-      // Log to console for development/debugging
+      await this.storage.createAuditLog(auditLogSchema.parse(auditData));
       this.logToConsole(action, status, context, channel, purpose);
     } catch (error) {
       console.error('Failed to create audit log:', error);
@@ -247,13 +256,8 @@ export class AuditLogger {
     limit: number = 50,
     offset: number = 0,
     actions?: AuditAction[]
-  ): Promise<any[]> {
-    try {
-      return await this.storage.getUserAuditLogs(userId, limit, offset, actions);
-    } catch (error) {
-      console.error('Failed to fetch user audit logs:', error);
-      return [];
-    }
+  ): Promise<AuditLogRow[]> {
+    return this.storage.getUserAuditLogs(userId, limit, offset, actions);
   }
 
   /**
@@ -262,30 +266,19 @@ export class AuditLogger {
   async getSecurityAlerts(
     hours: number = 24,
     limit: number = 100
-  ): Promise<any[]> {
-    try {
-      const alertActions = [
-        AuditAction.OTP_VERIFY_FAIL,
-        AuditAction.OTP_LOCKED,
-        AuditAction.RATE_LIMIT_EXCEEDED,
-        AuditAction.SUSPICIOUS_ACTIVITY,
-      ];
-      
-      return await this.storage.getAuditLogsByActions(
-        alertActions,
-        hours,
-        limit
-      );
-    } catch (error) {
-      console.error('Failed to fetch security alerts:', error);
-      return [];
-    }
+  ): Promise<AuditLogRow[]> {
+    return this.storage.getAuditLogsByActions([
+      AuditAction.OTP_VERIFY_FAIL,
+      AuditAction.OTP_LOCKED,
+      AuditAction.RATE_LIMIT_EXCEEDED,
+      AuditAction.SUSPICIOUS_ACTIVITY,
+    ], hours, limit);
   }
 
   /**
    * Mask contact information for privacy
    */
-  public maskContactInfo(contactInfo: string, channel?: AuditChannel): string {
+  public maskContactInfo(contactInfo: string): string {
     if (contactInfo.includes('@')) {
       // Email
       const [local, domain] = contactInfo.split('@');
