@@ -31,6 +31,10 @@ export function securityHeaders(production: boolean): RequestHandler {
   });
 }
 
+export const getClientIp = (req: Request): string => {
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+};
+
 export const requestHeaders: RequestHandler = (_req, res, next) => {
   res.setHeader('X-Request-ID', randomUUID());
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
@@ -50,7 +54,10 @@ export function apiPolicy(siteOrigin: string | undefined): RequestHandler {
 
     const origin = req.get('origin');
     const fetchSite = req.get('sec-fetch-site');
-    if (req.get('X-UNiSO-Request') !== '1' || !origin || origin !== (siteOrigin ?? localOrigin(req)) ||
+    const allowedOrigin = siteOrigin ?? localOrigin(req);
+    const matchesAllowed = origin === allowedOrigin ||
+      (Boolean(process.env.VERCEL_URL) && origin === `https://${process.env.VERCEL_URL}`);
+    if (req.get('X-UNiSO-Request') !== '1' || !origin || !matchesAllowed ||
         (fetchSite !== undefined && fetchSite !== 'same-origin')) {
       res.status(403).json({ message: 'Forbidden' });
       return;

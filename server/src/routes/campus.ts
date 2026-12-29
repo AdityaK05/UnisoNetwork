@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { PostgreSQLStorage } from '../../storage';
 
 export type CampusStorage = Pick<PostgreSQLStorage,
-  | 'getGroups' | 'getGroupsForUser' | 'createGroup' | 'joinGroup'
+  | 'getGroups' | 'getGroupsForUser' | 'createGroup' | 'joinGroup' | 'leaveGroup' | 'deleteGroup'
   | 'getForumThreads' | 'createForumThread' | 'getForumReplies' | 'createForumReply'
   | 'getEvents' | 'createEvent' | 'getInternships' | 'createInternship'
   | 'getCompanies' | 'createCompany' | 'getResources' | 'createResource' | 'searchContent'
@@ -90,6 +90,14 @@ export function registerCampusRoutes(app: Router, authMiddleware: RequestHandler
   app.post('/api/groups/:id/join', authMiddleware, handle(byId, async ({ params }, userId) => {
     const joined = await storage.joinGroup(userId, params.id);
     return joined ? { success: true } : null;
+  }));
+  app.delete('/api/groups/:id/leave', authMiddleware, handle(byId, async ({ params }, userId) => {
+    const left = await storage.leaveGroup(userId, params.id);
+    return left ? { success: true } : null;
+  }));
+  app.delete('/api/groups/:id', authMiddleware, handle(byId, async ({ params }, userId) => {
+    const deleted = await storage.deleteGroup(userId, params.id);
+    return deleted ? { success: true } : null;
   }));
 
   app.get('/api/forums', authMiddleware, handle(request.extend({ query: list }),

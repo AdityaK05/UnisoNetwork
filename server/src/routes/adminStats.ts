@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { storage } from '../../storage';
 import { adminStatsFilterSchema } from '../../../shared/schema';
 import { AuditAction, AuditLogger, AuditStatus } from '../models/AuditLog';
+import { getClientIp } from '../middleware/http';
 
 const router = Router();
 const auditLogger = new AuditLogger(storage);
@@ -51,24 +52,23 @@ const adminMiddleware = async (req: AuthRequest, res: Response, next: NextFuncti
       });
     }
 
-    const adminEmails = (process.env.ADMIN_EMAILS || '').split(',').map(email => email.trim());
-    const isAdmin = user.email.includes('admin') ||
-            adminEmails.includes(user.email) ||
-            user.isAdmin === true;
+    const adminEmails = (process.env.ADMIN_EMAILS || '')
+      .split(',')
+      .map(email => email.trim().toLowerCase())
+      .filter(Boolean);
+    const isAdmin = adminEmails.length > 0 && adminEmails.includes(user.email.trim().toLowerCase());
 
     if (!isAdmin) {
-      // Log unauthorized admin access attempt
       await auditLogger.log(
         'admin_access_denied',
         AuditStatus.FAILURE,
         {
           userId: user.id,
-          ipAddress: (req.headers['x-forwarded-for'] as string)?.split(',')[0] || 
-                    req.connection.remoteAddress || 'unknown',
+          ipAddress: getClientIp(req),
           userAgent: req.headers['user-agent'] || 'unknown',
-          details: { 
+          details: {
             email: auditLogger.maskEmail(user.email),
-            attemptedRoute: req.path 
+            attemptedRoute: req.path
           }
         }
       );
@@ -79,25 +79,23 @@ const adminMiddleware = async (req: AuthRequest, res: Response, next: NextFuncti
       });
     }
 
-    // Log successful admin access
     await auditLogger.log(
       'admin_access_granted',
       AuditStatus.SUCCESS,
       {
         userId: user.id,
-        ipAddress: (req.headers['x-forwarded-for'] as string)?.split(',')[0] || 
-                  req.connection.remoteAddress || 'unknown',
+        ipAddress: getClientIp(req),
         userAgent: req.headers['user-agent'] || 'unknown',
-        details: { 
+        details: {
           email: auditLogger.maskEmail(user.email),
-          route: req.path 
+          route: req.path
         }
       }
     );
 
     next();
-  } catch (error) {
-    console.error('Admin middleware error:', error);
+  } catch {
+    console.error('Admin middleware error');
     res.status(500).json({
       error: 'Internal server error',
       message: 'Error checking admin privileges.'
@@ -220,7 +218,14 @@ router.get('/2fa', adminMiddleware, async (req: AuthRequest, res: Response) => {
  */
 router.get('/security', adminMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    const hours = parseInt(req.query.hours as string) || 24;
+    const validation = adminStatsFilterSchema.safeParse(req.query);
+    if (!validation.success) {
+      return res.status(400).json({
+        error: 'Invalid parameters',
+        message: 'Please provide valid query parameters.',
+      });
+    }
+    const { hours } = validation.data;
 
     const [otpStats, securityEvents] = await Promise.all([
       getOtpStats(hours),
@@ -266,7 +271,14 @@ router.get('/security', adminMiddleware, async (req: AuthRequest, res: Response)
  */
 router.get('/overview', adminMiddleware, async (req: Request, res: Response) => {
   try {
-    const hours = parseInt(req.query.hours as string) || 24;
+    const validation = adminStatsFilterSchema.safeParse(req.query);
+    if (!validation.success) {
+      return res.status(400).json({
+        error: 'Invalid parameters',
+        message: 'Please provide valid query parameters.',
+      });
+    }
+    const { hours } = validation.data;
 
     // Get all statistics in parallel
     const [otpStats, twoFAStats, securityEvents] = await Promise.all([

@@ -86,6 +86,18 @@ test('group writes use the actor and distinguish successful retries from unavail
   assert.equal((await request('POST', 'groups/9/join')).status, 404);
 });
 
+test('group leave and delete scope actions to the authenticated actor', async () => {
+  const request = campus({
+    leaveGroup: async (viewer, groupId) => viewer === 42 && groupId === 8,
+    deleteGroup: async (viewer, groupId) => viewer === 42 && groupId === 8,
+  });
+  assert.deepEqual(await request('DELETE', 'groups/8/leave'), { status: 200, data: { success: true } });
+  assert.equal((await request('DELETE', 'groups/9/leave')).status, 404);
+  assert.deepEqual(await request('DELETE', 'groups/8'), { status: 200, data: { success: true } });
+  assert.equal((await request('DELETE', 'groups/9')).status, 404);
+  assert.equal((await request('DELETE', 'groups/0/leave')).status, 400);
+});
+
 test('forum threads and replies use distinct operations and the requested thread ID', async () => {
   const request = campus({
     createForumThread: async row => row,

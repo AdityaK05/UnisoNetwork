@@ -211,6 +211,17 @@ CREATE TABLE rate_limits (
     expires_at TIMESTAMP NOT NULL
 );
 
+CREATE TABLE support_messages (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    topic TEXT NOT NULL CHECK (topic IN ('bug', 'account', 'feedback', 'security', 'other')),
+    message TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'reviewed', 'closed')),
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX idx_users_reset_token ON users(reset_password_token) WHERE reset_password_token IS NOT NULL;
 CREATE INDEX idx_internships_company_id ON internships(company_id);
 CREATE INDEX idx_internships_type ON internships(type);
@@ -228,3 +239,5 @@ CREATE INDEX idx_audit_logs_timestamp ON audit_logs(timestamp);
 CREATE INDEX idx_trusted_devices_user_id ON trusted_devices(user_id);
 CREATE INDEX idx_backup_codes_user_id ON backup_codes(user_id) WHERE NOT used;
 CREATE INDEX idx_rate_limits_expires_at ON rate_limits(expires_at);
+CREATE INDEX idx_support_messages_created_at ON support_messages(created_at);
+CREATE INDEX idx_support_messages_user_id ON support_messages(user_id);

@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import { OtpSecurity } from '../security/otpSecurity';
 import type { AuditLogger } from '../models/AuditLog';
+import { getClientIp } from './http';
 
 interface RateLimitStorage {
   getRateLimit(key: string): Promise<{
@@ -70,13 +71,7 @@ export class RateLimit {
    * Get client IP address from request
    */
   private getClientIp(req: Request): string {
-    return (
-      (req.headers['x-forwarded-for'] as string)?.split(',')[0] ||
-      (req.headers['x-real-ip'] as string) ||
-      req.connection.remoteAddress ||
-      req.socket.remoteAddress ||
-      'unknown'
-    );
+    return getClientIp(req);
   }
 
   /**
@@ -231,9 +226,9 @@ export class RateLimiters {
       maxRequests: 10, // 10 auth attempts per 15 minutes per IP
       message: 'Too many authentication attempts. Please try again later.',
       keyGenerator: (req: Request) => {
-        // Include email/phone in rate limit key for auth routes
-        const ip = req.headers['x-forwarded-for'] as string || req.connection.remoteAddress;
-        const identifier = req.body?.email || req.body?.phone || '';
+        const ip = getClientIp(req);
+        const identifier = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase()
+          : typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
         return `auth:${ip}:${identifier}`;
       }
     }, storage, auditLogger);

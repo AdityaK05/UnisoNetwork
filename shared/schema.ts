@@ -179,6 +179,18 @@ export const backup_codes = pgTable("backup_codes", {
   created_at: timestamp("created_at").defaultNow().notNull(),
 });
 
+// Support / contact messages table
+export const support_messages = pgTable("support_messages", {
+  id: serial("id").primaryKey(),
+  user_id: integer("user_id").references(() => users.id),
+  name: text("name").notNull(),
+  email: text("email").notNull(),
+  topic: text("topic").notNull(),
+  message: text("message").notNull(),
+  status: text("status").default("open").notNull(),
+  created_at: timestamp("created_at").defaultNow().notNull(),
+});
+
 // Rate limiting storage
 export const rate_limits = pgTable("rate_limits", {
   id: serial("id").primaryKey(),
@@ -334,10 +346,53 @@ export const captchaSchema = z.object({
 
 // Schema for admin statistics filters
 export const adminStatsFilterSchema = z.object({
-  hours: z.number().min(1).max(168).optional().default(24), // 1 hour to 1 week
+  hours: z.coerce.number().int().min(1).max(168).optional().default(24), // 1 hour to 1 week
   channel: z.enum(['email', 'sms']).optional(),
   purpose: z.enum(['signup', 'login', 'reset']).optional(),
+}).strict();
+
+// Schema for OTP verification + registration
+export const verifyOtpRegisterSchema = z.object({
+  name: z.string().trim().min(1, { message: "Name is required" }).max(100),
+  email: z.string().trim().email({ message: "Valid email is required" }).max(254),
+  phone: z.string().trim().regex(/^\+?[0-9]{7,15}$/, { message: "Invalid phone number" }).optional(),
+  password_hash: z.string()
+    .min(8, { message: "Password must be at least 8 characters" })
+    .max(128)
+    .regex(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/, {
+      message: "Password must contain at least one uppercase letter, one lowercase letter, and one number"
+    }),
+  otp_code: z.string().trim().length(6).regex(/^\d{6}$/, { message: "OTP must be 6 digits" }),
+  otp_type: z.enum(['email', 'sms']),
+  purpose: z.literal('signup').default('signup'),
+}).strict().refine(data => data.otp_type === 'email' || Boolean(data.phone), {
+  message: "Phone number is required for SMS verification",
+  path: ["phone"],
 });
+
+// Schema for profile updates
+export const updateProfileSchema = z.object({
+  name: z.string().trim().min(1, { message: "Name is required" }).max(100),
+  phone: z.union([
+    z.string().trim().regex(/^\+?[0-9]{7,15}$/, { message: "Enter 7 to 15 digits, optionally starting with +" }),
+    z.literal(''),
+    z.null(),
+  ]).optional(),
+}).strict();
+
+// Schema for account deletion
+export const deleteAccountSchema = z.object({
+  password: z.string().min(1, { message: "Password is required" }).max(128),
+  confirmText: z.literal('DELETE', { errorMap: () => ({ message: 'Type DELETE to confirm' }) }),
+}).strict();
+
+// Schema for support/contact submissions
+export const supportMessageSchema = z.object({
+  name: z.string().trim().min(1, { message: "Name is required" }).max(100),
+  email: z.string().trim().email({ message: "Valid email is required" }).max(254),
+  topic: z.enum(['bug', 'account', 'feedback', 'security', 'other']),
+  message: z.string().trim().min(10, { message: "Please share at least 10 characters" }).max(4000),
+}).strict();
 
 export const insertInternshipSchema = createInsertSchema(internships).pick({
   role: true,

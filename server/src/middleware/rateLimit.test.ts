@@ -22,7 +22,7 @@ function fixture() {
   const middleware = limiter.middleware();
   async function request(path: string) {
     const req: Partial<Parameters<typeof middleware>[0]> = {
-      path, method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1' },
+      path, method: 'POST', ip: '127.0.0.1', headers: { 'x-forwarded-for': '127.0.0.1' },
     };
     const headers: Record<string, string> = {};
     let body: unknown;

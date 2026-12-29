@@ -11,7 +11,12 @@ import { notifier } from './src/notifications/notifier';
 import { OtpSecurity } from './src/security/otpSecurity';
 import { AuditLogger, AuditAction, AuditStatus, AuditChannel, AuditPurpose } from './src/models/AuditLog';
 import { RateLimiters } from './src/middleware/rateLimit';
-import { sendOtpSchema, loginSchema, twoFactorRequestSchema, loginWith2FASchema, twoFactorSetupSchema, backupCodeVerifySchema } from '../shared/schema';
+import {
+  sendOtpSchema, loginSchema, twoFactorRequestSchema, loginWith2FASchema,
+  twoFactorSetupSchema, backupCodeVerifySchema, verifyOtpRegisterSchema,
+  updateProfileSchema, changePasswordSchema, deleteAccountSchema, supportMessageSchema,
+} from '../shared/schema';
+import { getClientIp } from './src/middleware/http';
 import authRoutes from './src/routes/authRoutes';
 import adminStatsRoutes from './src/routes/adminStats';
 import CaptchaMiddleware from './src/middleware/captcha';
@@ -34,9 +39,7 @@ function accountId(request: AuthRequest) {
 // Helper function to get client info
 function getClientInfo(req: Request) {
   return {
-    ipAddress: (req.headers['x-forwarded-for'] as string)?.split(',')[0] || 
-               req.connection.remoteAddress || 
-               'unknown',
+    ipAddress: getClientIp(req),
     userAgent: req.headers['user-agent'] || 'unknown'
   };
 }
@@ -62,8 +65,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Mount auth routes
   app.use('/api/auth', authRoutes);
   
-  // Mount admin routes
-  app.use('/api/admin/stats', adminStatsRoutes);
+  // Mount admin routes (always authenticated first)
+  app.use('/api/admin/stats', authMiddleware, adminStatsRoutes);
 
   // Auth/OTP routes
   
@@ -198,30 +201,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const clientInfo = getClientInfo(req);
     
     try {
-      const { name, email, phone, password_hash, otp_code, otp_type, purpose = 'signup' } = req.body;
-      
-        if (purpose !== 'signup' || (otp_type !== 'email' && otp_type !== 'sms') ||
-          !name || !email || !password_hash || !otp_code) {
+      const parsed = verifyOtpRegisterSchema.safeParse(req.body);
+      if (!parsed.success) {
         await auditLogger.log(
           AuditAction.OTP_VERIFY_FAIL,
           AuditStatus.FAILURE,
-          { ...clientInfo, details: { error: 'Missing required fields' } }
+          { ...clientInfo, details: { error: 'Invalid registration payload' } }
         );
-        return res.status(400).json({ message: 'All fields are required' });
+        return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid registration details' });
       }
+      const { name, email, phone, password_hash, otp_code, otp_type, purpose } = parsed.data;
 
       // Determine contact info and channel
-      const contactInfo = otp_type === 'email' ? email : phone;
-      const channel = otp_type === 'email' ? 'email' : 'sms';
-      
-      if (!contactInfo) {
-        await auditLogger.log(
-          AuditAction.OTP_VERIFY_FAIL,
-          AuditStatus.FAILURE,
-          { ...clientInfo, details: { error: 'Missing contact info', otp_type } }
-        );
-        return res.status(400).json({ message: 'Contact information is required' });
-      }
+      const contactInfo = otp_type === 'email' ? email : phone!;
+      const channel = otp_type;
 
       // Get OTP record
       const otpRecord = await storage.getOtpRecord(contactInfo, channel, purpose);
@@ -303,7 +296,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Hash password
-      const hashed = await bcrypt.hash(password_hash, 10);
+      const hashed = await bcrypt.hash(password_hash, 12);
 
       // Create user with verified status
       const user = await storage.createUser({
@@ -897,11 +890,117 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get('/api/users/me', authMiddleware, async (req: AuthRequest, res: Response) => {
     try {
-      const user = await storage.getUser(accountId(req));
+      const user = await storage.getUserProfile(accountId(req));
       if (!user) return res.status(404).json({ message: 'User not found' });
-      res.json(publicUser(user));
+      res.json({
+        ...publicUser(user),
+        phone: user.phone ?? null,
+        is_verified: Boolean(user.is_verified),
+        two_factor_enabled: Boolean(user.two_factor_enabled),
+        updated_at: user.updated_at ?? null,
+      });
     } catch {
       res.status(500).json({ message: 'Error fetching current user' });
+    }
+  });
+
+  app.patch('/api/users/me', authMiddleware, async (req: AuthRequest, res: Response) => {
+    const clientInfo = getClientInfo(req);
+    const parsed = updateProfileSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid profile details' });
+    }
+    try {
+      const updated = await storage.updateUserProfile(accountId(req), {
+        name: parsed.data.name,
+        phone: parsed.data.phone ? parsed.data.phone : null,
+      });
+      if (!updated) return res.status(404).json({ message: 'User not found' });
+      await auditLogger.log('profile_updated', AuditStatus.SUCCESS, { ...clientInfo, userId: accountId(req) });
+      res.json({
+        ...publicUser(updated),
+        phone: updated.phone ?? null,
+        updated_at: updated.updated_at ?? null,
+      });
+    } catch {
+      res.status(500).json({ message: 'Could not update profile' });
+    }
+  });
+
+  app.post('/api/users/me/password', authMiddleware, authLimiter.middleware(), async (req: AuthRequest, res: Response) => {
+    const clientInfo = getClientInfo(req);
+    const parsed = changePasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid password details' });
+    }
+    try {
+      const userId = accountId(req);
+      const currentHash = await storage.getUserPasswordHash(userId);
+      if (!currentHash) return res.status(404).json({ message: 'User not found' });
+      const valid = await bcrypt.compare(parsed.data.currentPassword, currentHash);
+      if (!valid) {
+        await auditLogger.log(AuditAction.PASSWORD_CHANGE, AuditStatus.FAILURE, { ...clientInfo, userId });
+        return res.status(401).json({ message: 'Current password is incorrect' });
+      }
+      const nextHash = await bcrypt.hash(parsed.data.newPassword, 12);
+      await storage.updateUserPassword(userId, nextHash);
+      await auditLogger.log(AuditAction.PASSWORD_CHANGE, AuditStatus.SUCCESS, { ...clientInfo, userId });
+      res.json({ success: true, message: 'Password updated.' });
+    } catch {
+      res.status(500).json({ message: 'Could not update password' });
+    }
+  });
+
+  app.delete('/api/users/me', authMiddleware, authLimiter.middleware(), async (req: AuthRequest, res: Response) => {
+    const clientInfo = getClientInfo(req);
+    const parsed = deleteAccountSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid confirmation' });
+    }
+    try {
+      const userId = accountId(req);
+      const currentHash = await storage.getUserPasswordHash(userId);
+      if (!currentHash) return res.status(404).json({ message: 'User not found' });
+      const valid = await bcrypt.compare(parsed.data.password, currentHash);
+      if (!valid) {
+        await auditLogger.log('account_delete_failed', AuditStatus.FAILURE, { ...clientInfo, userId });
+        return res.status(401).json({ message: 'Password is incorrect' });
+      }
+      await storage.deleteUserAccount(userId);
+      res.clearCookie('trusted_device', { httpOnly: true, sameSite: 'strict', secure: process.env.NODE_ENV === 'production', path: '/' });
+      return sessions.logout(req, res, () => {});
+    } catch {
+      res.status(500).json({ message: 'Could not delete account' });
+    }
+  });
+
+  app.get('/api/users/me/activity', authMiddleware, async (req: AuthRequest, res: Response) => {
+    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 25;
+    const rawOffset = typeof req.query.offset === 'string' ? Number(req.query.offset) : 0;
+    const limit = Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= 100 ? rawLimit : 25;
+    const offset = Number.isInteger(rawOffset) && rawOffset >= 0 && rawOffset <= 10000 ? rawOffset : 0;
+    try {
+      const events = await storage.getUserActivity(accountId(req), limit, offset);
+      res.json(events);
+    } catch {
+      res.status(500).json({ message: 'Could not load activity history' });
+    }
+  });
+
+  app.post('/api/support', otpRequestLimiter.middleware(), async (req: Request, res: Response) => {
+    const parsed = supportMessageSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid message' });
+    }
+    try {
+      const identity = sessions.currentIdentity(req);
+      const created = await storage.createSupportMessage({
+        user_id: identity?.id ?? null,
+        ...parsed.data,
+      });
+      res.status(201).json({ success: true, reference: created.id, createdAt: created.created_at });
+    } catch {
+      res.status(500).json({ message: 'Could not submit message' });
     }
   });
 
@@ -1132,6 +1231,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     
     try {
       const { deviceId } = req.params;
+      if (!/^[a-f0-9]{64}$/i.test(deviceId)) {
+        return res.status(400).json({ error: 'Invalid device ID', message: 'Invalid trusted device identifier.' });
+      }
       const devices = await storage.getUserTrustedDevices(accountId(req));
       const device = devices.find((entry: { device_id: string }) => publicDeviceId(entry.device_id) === deviceId);
       const success = device && await storage.revokeTrustedDevice(accountId(req), device.device_id);
@@ -1260,8 +1362,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   app.get('/api/users/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
+    const rawId = req.params.id;
+    if (!/^[1-9]\d{0,9}$/.test(rawId) || Number(rawId) > 2147483647) {
+      return res.status(400).json({ message: 'Invalid user ID' });
+    }
     try {
-      const user = await storage.getUser(Number(req.params.id));
+      const user = await storage.getUser(Number(rawId));
       if (!user) return res.status(404).json({ message: 'User not found' });
       const { id, name, avatar_url, created_at } = user;
       res.json({ id, name, avatar_url, created_at });

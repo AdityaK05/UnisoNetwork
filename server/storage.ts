@@ -40,6 +40,24 @@ export class PostgreSQLStorage {
     );
     return result.rows.length > 0;
   }
+  // Leave a group
+  async leaveGroup(userId: number, groupId: number) {
+    const result = await pool.query(
+      `DELETE FROM group_members WHERE group_id = $2 AND user_id = $1 RETURNING id`,
+      [userId, groupId]
+    );
+    return result.rows.length > 0;
+  }
+
+  // Delete a group (creator only)
+  async deleteGroup(userId: number, groupId: number) {
+    const result = await pool.query(
+      `DELETE FROM groups WHERE id = $2 AND created_by = $1 RETURNING id`,
+      [userId, groupId]
+    );
+    return result.rows.length > 0;
+  }
+
   // User operations
   async getUser(id: number) {
     try {
@@ -49,6 +67,93 @@ export class PostgreSQLStorage {
       console.error('Error getting user');
       return null;
     }
+  }
+
+  async getUserProfile(id: number) {
+    try {
+      const res = await pool.query(
+        'SELECT id, name, email, phone, avatar_url, is_verified, two_factor_enabled, created_at, updated_at FROM users WHERE id = $1',
+        [id]
+      );
+      return res.rows[0] || null;
+    } catch {
+      console.error('Error getting user profile');
+      return null;
+    }
+  }
+
+  async updateUserProfile(userId: number, data: { name: string; phone?: string | null }) {
+    const res = await pool.query(
+      `UPDATE users
+       SET name = $2, phone = $3, updated_at = NOW()
+       WHERE id = $1
+       RETURNING id, name, email, phone, avatar_url, created_at, updated_at`,
+      [userId, data.name, data.phone || null]
+    );
+    return res.rows[0] || null;
+  }
+
+  async getUserPasswordHash(userId: number): Promise<string | null> {
+    const res = await pool.query('SELECT password_hash FROM users WHERE id = $1', [userId]);
+    return res.rows[0]?.password_hash ?? null;
+  }
+
+  async updateUserPassword(userId: number, passwordHash: string) {
+    const res = await pool.query(
+      `UPDATE users
+       SET password_hash = $2, last_password_reset = NOW(), updated_at = NOW()
+       WHERE id = $1
+       RETURNING id`,
+      [userId, passwordHash]
+    );
+    return res.rows.length > 0;
+  }
+
+  async deleteUserAccount(userId: number): Promise<boolean> {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM otp_storage WHERE user_id = $1', [userId]);
+      await client.query('DELETE FROM trusted_devices WHERE user_id = $1', [userId]);
+      await client.query('DELETE FROM backup_codes WHERE user_id = $1', [userId]);
+      await client.query('DELETE FROM group_members WHERE user_id = $1', [userId]);
+      const deleted = await client.query('DELETE FROM users WHERE id = $1 RETURNING id', [userId]);
+      await client.query('COMMIT');
+      return deleted.rows.length > 0;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async getUserActivity(userId: number, limit = 25, offset = 0) {
+    const res = await pool.query(
+      `SELECT id, action, channel, purpose, status, timestamp
+       FROM audit_logs
+       WHERE user_id = $1
+       ORDER BY timestamp DESC, id DESC
+       LIMIT $2 OFFSET $3`,
+      [userId, limit, offset]
+    );
+    return res.rows;
+  }
+
+  async createSupportMessage(data: {
+    user_id?: number | null;
+    name: string;
+    email: string;
+    topic: string;
+    message: string;
+  }) {
+    const res = await pool.query(
+      `INSERT INTO support_messages (user_id, name, email, topic, message)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, topic, status, created_at`,
+      [data.user_id ?? null, data.name, data.email, data.topic, data.message]
+    );
+    return res.rows[0];
   }
 
   async getUserByEmail(email: string) {
@@ -621,10 +726,10 @@ export class PostgreSQLStorage {
       const res = await pool.query(
         `SELECT * FROM audit_logs 
          WHERE action = ANY($1) 
-         AND timestamp > NOW() - INTERVAL '${hours} hours'
+         AND timestamp > NOW() - ($2::int * INTERVAL '1 hour')
          ORDER BY timestamp DESC 
-         LIMIT $2`,
-        [actions, limit]
+         LIMIT $3`,
+        [actions, hours, limit]
       );
 
       return res.rows;
@@ -753,14 +858,27 @@ export class PostgreSQLStorage {
     }
   }
 
+  async clearPasswordResetToken(email: string) {
+    try {
+      await pool.query(
+        `UPDATE users
+         SET reset_password_token = NULL, reset_password_expires = NULL, updated_at = NOW()
+         WHERE email = $1`,
+        [email]
+      );
+    } catch {
+      console.error('Error clearing password reset token');
+    }
+  }
+
   async getPasswordResetCount(email: string, hours: number = 24): Promise<number> {
     try {
       const res = await pool.query(
         `SELECT COUNT(*) as count FROM audit_logs 
          WHERE details->>'email' = $1 
          AND action = 'password_reset_request'
-         AND timestamp > NOW() - INTERVAL '${hours} hours'`,
-        [email]
+         AND timestamp > NOW() - ($2::int * INTERVAL '1 hour')`,
+        [email, hours]
       );
 
       return parseInt(res.rows[0].count) || 0;
@@ -880,8 +998,8 @@ export class PostgreSQLStorage {
          WHERE user_id = $1 
          AND action = 'otp_send'
          AND purpose = 'login'
-         AND timestamp > NOW() - INTERVAL '${hours} hours'`,
-        [userId]
+         AND timestamp > NOW() - ($2::int * INTERVAL '1 hour')`,
+        [userId, hours]
       );
 
       return parseInt(res.rows[0].count) || 0;
@@ -1056,8 +1174,9 @@ export class PostgreSQLStorage {
            COUNT(*) FILTER (WHERE action = 'otp_send' AND channel = 'email') as email_sends,
            COUNT(*) FILTER (WHERE action = 'otp_send' AND channel = 'sms') as sms_sends
          FROM audit_logs 
-         WHERE timestamp > NOW() - INTERVAL '${hours} hours'
-         AND action IN ('otp_send', 'otp_verify_fail', 'otp_locked')`
+         WHERE timestamp > NOW() - ($1::int * INTERVAL '1 hour')
+         AND action IN ('otp_send', 'otp_verify_fail', 'otp_locked')`,
+        [hours]
       );
 
       return res.rows[0] || {};
@@ -1091,8 +1210,8 @@ export class PostgreSQLStorage {
         `SELECT COUNT(*) as count FROM audit_logs 
          WHERE user_id = $1 
          AND action IN ('otp_verify_fail', 'user_login_fail')
-         AND timestamp > NOW() - INTERVAL '${minutes} minutes'`,
-        [userId]
+         AND timestamp > NOW() - ($2::int * INTERVAL '1 minute')`,
+        [userId, minutes]
       );
 
       return parseInt(res.rows[0].count) || 0;
