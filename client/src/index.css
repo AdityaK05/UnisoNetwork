@@ -120,7 +120,7 @@
     content: "";
     display: block;
     height: 14rem;
-    background: url('/images/campus.webp') center 42% / cover no-repeat;
+    background: url('/images/campus.webp') center 25% / cover no-repeat;
   }
 
   @screen md {

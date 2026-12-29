@@ -27,7 +27,7 @@ Take `AdityaK05/UnisoNetwork` from `feature/launch-cleanup` to a hardened, flags
 | 3 | New backend APIs (profile, password, delete, leave/delete group, activity, support) | Backend | DONE | Transaction-safe account deletion + unit tests |
 | 3 | UI polish, legal/support pages, `?` shortcuts, CSV export, cold-start notice | Design / Frontend | DONE | WCAG 2.2 AA, `min-h-dvh`, no window.confirm |
 | 4 | Type-check, lint, unit tests, production build | QA | DONE | All green |
-| 5 | Configure Vercel, deploy live, verify in browser, merge to `main` | DevOps / QA | IN_PROGRESS | Pushing now |
+| 5 | Configure Vercel, deploy live, verify in browser, merge to `main` | DevOps / QA | DONE | Live at `https://uniso.vercel.app`, merged to `main` |
 
 ## Manual Owner Steps Needed for Full Live Auth/Email
 - Set **`DATABASE_URL`** (Supabase `uniso-prod` pooler connection string, TLS) in Vercel Project Settings → Environment Variables (Production + Preview).
