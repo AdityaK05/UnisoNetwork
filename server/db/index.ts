@@ -1,38 +1,44 @@
-import { drizzle } from 'drizzle-orm/neon-http';
-import { neon } from '@neondatabase/serverless';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
 import * as schema from '../../shared/schema';
 import dotenv from 'dotenv';
 
-dotenv.config();
+if (!process.env.NODE_ENV || process.env.NODE_ENV === 'development') {
+  dotenv.config({ quiet: true });
+}
 
-if (!process.env.DATABASE_URL) {
+if (!process.env.DATABASE_URL?.trim()) {
   throw new Error('DATABASE_URL environment variable is required');
 }
 
-// Create Neon HTTP client
-const sql = neon(process.env.DATABASE_URL);
+const isProduction = process.env.NODE_ENV === 'production';
+const sslEnabled = isProduction && process.env.DATABASE_SSL !== 'false';
+const rejectUnauthorized = process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false';
+const poolMax = Number.parseInt(process.env.DATABASE_POOL_MAX ?? '', 10);
 
-// Create Drizzle instance
-export const db = drizzle(sql, { schema });
+export const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: sslEnabled ? { rejectUnauthorized } : false,
+  max: Number.isInteger(poolMax) && poolMax >= 1 && poolMax <= 20 ? poolMax : (process.env.VERCEL ? 5 : 10),
+  connectionTimeoutMillis: 5_000,
+  idleTimeoutMillis: 30_000,
+  statement_timeout: 10_000,
+  query_timeout: 12_000,
+  idle_in_transaction_session_timeout: 15_000,
+});
 
-// Test connection function
-export async function testConnection() {
+pool.on('error', () => console.error('Idle PostgreSQL connection failed'));
+
+export const db = drizzle(pool, { schema });
+export default pool;
+
+export async function testConnection(): Promise<boolean> {
   try {
-    await sql`SELECT 1`;
-    console.log('✅ Database connection successful');
-    return true;
-  } catch (error) {
-    console.error('❌ Database connection failed:', error);
+    const result = await pool.query<{ ready: boolean }>(
+      "SELECT to_regclass('public.users') IS NOT NULL AS ready",
+    );
+    return result.rows[0]?.ready === true;
+  } catch {
     return false;
   }
 }
-
-// Also export a legacy pool for compatibility
-import { Pool } from 'pg';
-
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false,
-});
-
-export default pool;

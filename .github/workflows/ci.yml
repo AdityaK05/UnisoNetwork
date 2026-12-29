@@ -1,0 +1,28 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --progress=false --no-audit --no-fund --ignore-scripts
+      - run: npm run check
+      - run: npm run check:server
+      - run: npm run lint -- --max-warnings=0
+      - run: pg_config --bindir >> "$GITHUB_PATH"
+      - run: npm test
+        env:
+          UNISO_SCHEMA_TEST: '1'
+      - run: npm run build
+        env:
+          PUBLIC_SITE_URL: https://uniso.vercel.app
+      - run: test -f dist/public/privacy.html && test -f dist/public/terms.html && test -f dist/public/support.html && test -f dist/public/sitemap.xml

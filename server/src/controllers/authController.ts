@@ -1,25 +1,26 @@
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
+import { ZodError } from 'zod';
 import { storage } from '../../storage';
 import { TokenUtils } from '../utils/token';
 import { notifier } from '../notifications/notifier';
 import { AuditLogger, AuditAction, AuditStatus, AuditChannel } from '../models/AuditLog';
 import { forgotPasswordSchema, resetPasswordSchema } from '../../../shared/schema';
+import { getClientIp } from '../middleware/http';
 
 // Initialize audit logger
 const auditLogger = new AuditLogger(storage);
 
 // Environment variables
-const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:3000';
+const CLIENT_URL = (process.env.PUBLIC_SITE_URL?.trim() || process.env.CLIENT_URL?.trim() ||
+  `http://localhost:${process.env.PORT || 5000}`).replace(/\/+$/, '');
 const RESET_TOKEN_EXPIRY_MINUTES = 15; // 15 minutes
 const MAX_RESET_REQUESTS_PER_DAY = 5; // Maximum reset requests per email per day
 
 // Helper function to get client info
 function getClientInfo(req: Request) {
   return {
-    ipAddress: (req.headers['x-forwarded-for'] as string)?.split(',')[0] || 
-               req.connection.remoteAddress || 
-               'unknown',
+    ipAddress: getClientIp(req),
     userAgent: req.headers['user-agent'] || 'unknown'
   };
 }
@@ -123,11 +124,11 @@ export async function forgotPassword(req: Request, res: Response): Promise<void>
         expiresIn: RESET_TOKEN_EXPIRY_MINUTES * 60 // seconds
       });
 
-    } catch (emailError) {
-      console.error('Failed to send reset email:', emailError);
+    } catch {
+      console.error('Failed to send reset email');
       
       // Clear the reset token since email failed
-      await storage.setPasswordResetToken(email, '', new Date());
+      await storage.clearPasswordResetToken(email);
       
       await auditLogger.log(
         'password_reset_request',
@@ -150,19 +151,19 @@ export async function forgotPassword(req: Request, res: Response): Promise<void>
     }
 
   } catch (error) {
-    console.error('Forgot password error:', error);
+    console.error('Forgot password error');
     
     await auditLogger.log(
       'password_reset_request',
       AuditStatus.FAILURE,
       { 
         ...clientInfo, 
-        details: { error: (error as Error).message } 
+        details: { error: error instanceof ZodError ? 'Validation error' : 'Request failed' } 
       },
       AuditChannel.EMAIL
     );
 
-    if (error instanceof Error && error.message.includes('validation')) {
+    if (error instanceof ZodError) {
       res.status(400).json({
         error: 'Validation error',
         message: 'Please provide a valid email address.'
@@ -276,18 +277,18 @@ export async function resetPassword(req: Request, res: Response): Promise<void> 
     });
 
   } catch (error) {
-    console.error('Reset password error:', error);
+    console.error('Reset password error');
     
     await auditLogger.log(
       'password_reset_attempt',
       AuditStatus.FAILURE,
       { 
         ...clientInfo, 
-        details: { error: (error as Error).message } 
+        details: { error: error instanceof ZodError ? 'Validation error' : 'Reset failed' } 
       }
     );
 
-    if (error instanceof Error && error.message.includes('validation')) {
+    if (error instanceof ZodError) {
       res.status(400).json({
         error: 'Validation error',
         message: 'Please ensure your password meets the requirements and both passwords match.'

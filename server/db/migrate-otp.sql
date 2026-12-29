@@ -21,6 +21,3 @@ CREATE TABLE IF NOT EXISTS otp_storage (
 -- Create index for faster OTP lookups
 CREATE INDEX IF NOT EXISTS idx_otp_storage_contact_type ON otp_storage(contact_info, otp_type);
 CREATE INDEX IF NOT EXISTS idx_otp_storage_expires ON otp_storage(expires_at);
-
--- Set existing users as verified (assuming they were verified manually before OTP system)
-UPDATE users SET is_verified = TRUE WHERE is_verified IS NULL;

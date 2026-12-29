@@ -1,35 +1,19 @@
-import dotenv from 'dotenv';
+import { pathToFileURL } from 'node:url';
 import jwt from 'jsonwebtoken';
 
-dotenv.config({ path: '../../.env' });
-
-async function testJWT() {
-  console.log('🔑 Testing JWT Signing & Verification...');
-  
+export default async function testJWT() {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) return false;
   try {
-    const payload = { userId: 123 };
-    const secret = process.env.JWT_SECRET;
-    
-    if (!secret) {
-      throw new Error('JWT_SECRET not found in environment variables');
-    }
-
-    const token = jwt.sign(payload, secret, { expiresIn: '1h' });
-    console.log('📝 Signed Token:', token);
-
-    const verified = jwt.verify(token, secret) as { userId: number };
-    console.log('✅ JWT verification successful!');
-    console.log('📦 Decoded payload:', verified);
+    const audience = 'diagnostics';
+    const token = jwt.sign({}, secret, { audience, expiresIn: '10s' });
+    jwt.verify(token, secret, { audience, algorithms: ['HS256'] });
     return true;
-  } catch (error: any) {
-    console.log('❌ JWT test failed!');
-    console.error(error.message);
+  } catch {
     return false;
   }
 }
 
-if (require.main === module) {
-  testJWT();
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  testJWT().then(passed => { process.exitCode = passed ? 0 : 1; });
 }
-
-export default testJWT;

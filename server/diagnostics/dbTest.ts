@@ -1,30 +1,21 @@
-import dotenv from 'dotenv';
-import { Pool } from 'pg';
+import { pathToFileURL } from 'node:url';
+import pg from 'pg';
 
-dotenv.config({ path: '../../.env' });
-
-async function testDatabase() {
-  console.log('🔍 Testing Database Connection...');
-  
+export default async function testDatabase() {
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) return false;
+  const client = new pg.Client({ connectionString, connectionTimeoutMillis: 5000 });
   try {
-    const pool = new Pool({
-      connectionString: process.env.DATABASE_URL,
-    });
-
-    const result = await pool.query('SELECT NOW();');
-    console.log('✅ Database connection successful!');
-    console.log(`🕒 Server time: ${result.rows[0].now}`);
-    await pool.end();
+    await client.connect();
+    await client.query('SELECT 1');
     return true;
-  } catch (error: any) {
-    console.log('❌ Database connection failed!');
-    console.error(error.message);
+  } catch {
     return false;
+  } finally {
+    await client.end();
   }
 }
 
-if (require.main === module) {
-  testDatabase();
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  testDatabase().catch(() => false).then(passed => { process.exitCode = passed ? 0 : 1; });
 }
-
-export default testDatabase;

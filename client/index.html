@@ -2,23 +2,34 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1" />
-    <title>UNiSO - Connecting Campus. Empowering Students.</title>
-    <meta name="description" content="UNiSO is the ultimate college student platform that connects students, provides resources, facilitates discussions, and helps with job hunting. Join your campus network today!" />
-    <!-- Open Graph / Social Media Meta Tags -->
-    <meta property="og:title" content="UNiSO - Connecting Campus. Empowering Students." />
-    <meta property="og:description" content="Join thousands of students building meaningful connections, sharing resources, and creating opportunities together on your campus network." />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (() => {
+        const root = document.documentElement;
+        const system = matchMedia('(prefers-color-scheme: dark)');
+        let preference;
+        try { preference = localStorage.getItem('uniso-theme'); } catch {}
+        root.dataset.theme = preference === 'light' || preference === 'dark' ? preference : 'system';
+        function applyTheme() {
+          const dark = root.dataset.theme === 'dark' || (root.dataset.theme === 'system' && system.matches);
+          root.classList.toggle('dark', dark);
+          root.style.colorScheme = dark ? 'dark' : 'light';
+        }
+        applyTheme();
+        system.addEventListener('change', applyTheme);
+        window.addEventListener('uniso:theme', applyTheme);
+      })();
+    </script>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>UNiSO | Your campus network</title>
+    <meta name="description" content="Join student groups, take part in forums and explore campus events, internships and resources on UNiSO." />
+    <meta property="og:title" content="UNiSO | Your campus network" />
+    <meta property="og:description" content="Student groups, forums, campus events, internships and resources on UNiSO." />
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://uniso.campus.com" />
-    <!-- Font preloading -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:wght@500;600;700&display=swap" rel="stylesheet">
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
-    <!-- This is a replit script which adds a banner on the top of the page when opened in development mode outside the replit environment -->
-    <script type="text/javascript" src="https://replit.com/public/js/replit-dev-banner.js"></script>
   </body>
 </html>

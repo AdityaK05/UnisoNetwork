@@ -1,155 +1,101 @@
-// Auth service for REST API
+import { z } from 'zod';
+import { apiRequest } from '@/lib/queryClient';
+
+const channel = z.enum(['email', 'sms']);
+const user = z.object({
+  id: z.union([z.number().int().positive(), z.string().min(1)]),
+  name: z.string(),
+  email: z.string(),
+  avatar_url: z.string().nullish(),
+  created_at: z.string().nullish(),
+});
+const session = z.object({ user });
+const recoverySuccess = z.object({ success: z.literal(true) });
+const challenge = z.object({
+  require_otp: z.literal(true),
+  user_id: z.number().int().positive(),
+  two_factor_channel: channel,
+});
+
+export type User = z.infer<typeof user>;
+export type Challenge = z.infer<typeof challenge>;
+export type Channel = z.infer<typeof channel>;
+
 export interface LoginData {
   email: string;
   password: string;
 }
 
-export interface RegisterData {
+export interface SignupData extends LoginData {
   name: string;
-  email: string;
-  password: string;
+  phone: string;
+  channel: Channel;
 }
 
-export interface RegisterWithOtpData {
-  name: string;
-  email: string;
-  phone?: string;
-  password: string;
-  otp_code: string;
-  otp_type: 'email' | 'sms';
+async function request<Schema extends z.ZodTypeAny>(
+  method: 'GET' | 'POST', path: string, schema: Schema, data?: unknown,
+): Promise<z.infer<Schema>> {
+  const response = await apiRequest(method, path, data);
+  const result = schema.safeParse(await response.json().catch(() => null));
+  if (!result.success) throw new Error('Unexpected account response. Please try again.');
+  return result.data;
 }
 
-export interface SendOtpData {
-  email?: string;
-  phone?: string;
-  type: 'email' | 'sms';
+function unauthenticated(error: unknown) {
+  return error instanceof Error && 'status' in error && error.status === 401;
 }
-
-export interface User {
-  id: string;
-  name: string;
-  email: string;
-  avatar_url?: string;
-  created_at?: string;
-}
-
-export interface AuthResponse {
-  user: User;
-  token: string;
-}
-
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3002';
 
 export const authService = {
-  async login(data: LoginData): Promise<AuthResponse> {
-    const response = await fetch(`${API_BASE_URL}/api/users/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
-    });
-
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.message || 'Login failed');
-    }
-
-    return response.json();
-  },
-
-  async register(data: RegisterData): Promise<AuthResponse> {
-    const response = await fetch(`${API_BASE_URL}/api/users`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: data.name,
-        email: data.email,
-        password_hash: data.password // Backend expects password_hash for hashing
-      })
-    });
-
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.message || 'Registration failed');
-    }
-
-    const result = await response.json();
-    
-    // After successful registration, login to get the token
-    try {
-      const loginResult = await this.login({ email: data.email, password: data.password });
-      return loginResult;
-    } catch (loginError) {
-      // If login fails after registration, still return user info but without token
-      console.error('Login after registration failed:', loginError);
-      throw new Error('Registration successful, but login failed. Please try logging in manually.');
-    }
-  },
-
-  async getCurrentUser(): Promise<User> {
-    const token = localStorage.getItem('token');
-    if (!token) {
-      throw new Error('No token found');
-    }
-
-    const response = await fetch(`${API_BASE_URL}/api/users/me`, {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json'
-      }
-    });
-
-    if (!response.ok) {
-      throw new Error('Failed to get current user');
-    }
-
-    return response.json();
+  async getCurrentUser(): Promise<User | null> {
+    const result = await request('GET', '/api/session', z.object({ user: user.nullable() }));
+    return result.user;
   },
 
   async logout(): Promise<void> {
-    localStorage.removeItem('token');
-    // No need to call backend logout as we're using stateless JWT
+    try {
+      await apiRequest('POST', '/api/users/logout');
+    } catch (error) {
+      if (!unauthenticated(error)) throw error;
+    }
   },
 
-  async sendOtp(data: SendOtpData): Promise<{ success: boolean; message: string }> {
-    const response = await fetch(`${API_BASE_URL}/api/auth/send-otp`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...data,
-        channel: data.type, // Map type to channel for backend compatibility
-        purpose: 'signup' // Add purpose parameter
-      })
-    });
-
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.message || 'Failed to send OTP');
-    }
-
-    return response.json();
+  login(data: LoginData) {
+    return request('POST', '/api/users/login', z.union([challenge, session]), data);
   },
 
-  async verifyOtpAndRegister(data: RegisterWithOtpData): Promise<AuthResponse> {
-    const response = await fetch(`${API_BASE_URL}/api/auth/verify-otp-register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: data.name,
-        email: data.email,
-        phone: data.phone,
-        password_hash: data.password, // Backend expects password_hash for hashing
-        otp_code: data.otp_code,
-        otp_type: data.otp_type
-      })
+  forgotPassword(email: string) {
+    return request('POST', '/api/auth/forgot-password', recoverySuccess, { email });
+  },
+
+  resetPassword(token: string, password: string, confirmPassword: string) {
+    return request('POST', `/api/auth/reset-password/${encodeURIComponent(token)}`, recoverySuccess, {
+      password, confirmPassword,
     });
+  },
 
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.message || 'OTP verification and registration failed');
-    }
+  async requestLoginCode({ user_id, two_factor_channel }: Challenge) {
+    await apiRequest('POST', '/api/auth/2fa/request', { userId: user_id, channel: two_factor_channel });
+  },
 
-    return response.json();
-  }
+  verifyLoginCode(userId: number, otp: string, trustDevice: boolean) {
+    return request('POST', '/api/auth/2fa/verify', session, { userId, otp, trustDevice });
+  },
+
+  verifyBackupCode(userId: number, backupCode: string) {
+    return request('POST', '/api/auth/2fa/backup-verify', session, { userId, backupCode });
+  },
+
+  async sendOtp({ channel, email, phone }: SignupData) {
+    const contact = channel === 'email' ? { email } : { phone };
+    await apiRequest('POST', '/api/auth/send-otp', { ...contact, channel, purpose: 'signup' });
+  },
+
+  verifyOtpAndRegister({ name, email, phone, password, channel }: SignupData, code: string) {
+    return request('POST', '/api/auth/verify-otp-register', session, {
+      name, email, phone: channel === 'sms' ? phone : undefined,
+      password_hash: password, otp_code: code, otp_type: channel, purpose: 'signup',
+    });
+  },
 };
 
 export default authService;

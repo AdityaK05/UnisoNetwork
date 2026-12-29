@@ -1,48 +1,24 @@
-import dotenv from 'dotenv';
-import { EmailProvider, SmsProvider } from './types';
+import type { EmailProvider, SmsProvider } from './types';
 import { SendGridProvider } from './email/sendgridProvider';
 import { TwilioProvider } from './sms/twilioProvider';
-
-// Load environment variables
-dotenv.config();
 
 export class Notifier {
   public readonly email: EmailProvider;
   public readonly sms: SmsProvider;
+  private readonly clientUrl?: string;
 
-  constructor() {
-    // Initialize email provider
-    const sendgridApiKey = process.env.SENDGRID_API_KEY || '';
-    const fromEmail = process.env.FROM_EMAIL || '';
-    
-    this.email = new SendGridProvider(sendgridApiKey, fromEmail);
-
-    // Initialize SMS provider
-    const twilioAccountSid = process.env.TWILIO_ACCOUNT_SID || '';
-    const twilioAuthToken = process.env.TWILIO_AUTH_TOKEN || '';
-    const twilioFromNumber = process.env.TWILIO_FROM_NUMBER || '';
-    
-    this.sms = new TwilioProvider(twilioAccountSid, twilioAuthToken, twilioFromNumber);
-
-    // Log configuration status
-    this.logConfigurationStatus();
+  constructor(config: NodeJS.ProcessEnv = process.env) {
+    this.email = new SendGridProvider(config.SENDGRID_API_KEY ?? '', config.FROM_EMAIL ?? '');
+    this.sms = new TwilioProvider(
+      config.TWILIO_ACCOUNT_SID ?? '', config.TWILIO_AUTH_TOKEN ?? '', config.TWILIO_FROM_NUMBER ?? '',
+    );
+    this.clientUrl = (config.PUBLIC_SITE_URL?.trim() || config.CLIENT_URL?.trim())?.replace(/\/+$/, '');
   }
 
-  private logConfigurationStatus(): void {
-    const emailConfigured = !!(process.env.SENDGRID_API_KEY && process.env.FROM_EMAIL);
-    const smsConfigured = !!(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM_NUMBER);
-
-    console.log('📧 Notification System Configuration:');
-    console.log(`   Email (SendGrid): ${emailConfigured ? '✅ Configured' : '⚠️  Not configured (will use console logging)'}`);
-    console.log(`   SMS (Twilio): ${smsConfigured ? '✅ Configured' : '⚠️  Not configured (will use console logging)'}`);
-    
-    if (!emailConfigured) {
-      console.log('   💡 Set SENDGRID_API_KEY and FROM_EMAIL to enable email sending');
-    }
-    
-    if (!smsConfigured) {
-      console.log('   💡 Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER to enable SMS sending');
-    }
+  async sendOtp(channel: string, contact: string, otp: string, appName?: string): Promise<void> {
+    if (channel === 'email') return this.sendOtpEmail(contact, otp, appName);
+    if (channel === 'sms') return this.sendOtpSms(contact, otp, appName);
+    throw new Error('Unsupported notification channel');
   }
 
   // Convenience method for sending OTP emails
@@ -178,6 +154,7 @@ export class Notifier {
 
   // Convenience method for sending suspicious activity alerts
   async sendSuspiciousActivityAlert(email: string, name: string, attemptCount: number, timeWindow: string, appName: string = 'Uniso'): Promise<void> {
+    if (!this.clientUrl) throw new Error('CLIENT_URL is required for suspicious activity alerts');
     await this.email.send({
       to: email,
       subject: `🚨 Security Alert - Suspicious Login Activity on ${appName}`,
@@ -212,7 +189,7 @@ export class Notifier {
             </div>
 
             <div style="text-align: center; margin: 30px 0;">
-              <a href="${process.env.CLIENT_URL}/reset-password" 
+              <a href="${this.clientUrl}/forgot-password"
                  style="background: #dc3545; color: white; padding: 15px 30px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">
                 Reset Password Now
               </a>
@@ -224,7 +201,6 @@ export class Notifier {
                 <li>Failed attempts: ${attemptCount}</li>
                 <li>Time window: ${timeWindow}</li>
                 <li>Detection time: ${new Date().toLocaleString()}</li>
-                <li>Account status: Secure (no unauthorized access)</li>
               </ul>
             </div>
 

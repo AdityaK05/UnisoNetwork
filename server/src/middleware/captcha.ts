@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { captchaSchema } from '../../../shared/schema';
+import { getClientIp } from './http';
 
 // Environment variables for CAPTCHA
 const CAPTCHA_SECRET = process.env.CAPTCHA_SECRET;
@@ -52,10 +53,10 @@ export class CaptchaMiddleware {
         body: formData
       });
 
-      const result = await response.json();
-      
-      // Both hCaptcha and Turnstile return success boolean
-      return result.success === true;
+      if (!response.ok) return false;
+      const result: unknown = await response.json();
+      return typeof result === 'object' && result !== null &&
+        'success' in result && result.success === true;
 
     } catch (error) {
       console.error('CAPTCHA verification error:', error);
@@ -67,11 +68,7 @@ export class CaptchaMiddleware {
    * Extract client IP address from request
    */
   private static getClientIP(req: Request): string {
-    return (req.headers['x-forwarded-for'] as string)?.split(',')[0] ||
-           req.headers['x-real-ip'] as string ||
-           req.connection.remoteAddress ||
-           req.socket.remoteAddress ||
-           'unknown';
+    return getClientIp(req);
   }
 
   /**
