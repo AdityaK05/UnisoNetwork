@@ -1,16 +1,31 @@
 import type { Config } from "tailwindcss";
+import animate from "tailwindcss-animate";
 
 export default {
   darkMode: ["class"],
   content: ["./client/index.html", "./client/src/**/*.{js,jsx,ts,tsx}"],
   theme: {
     extend: {
+      fontFamily: {
+        sans: ['"Inter Variable"', 'ui-sans-serif', 'sans-serif'],
+      },
       borderRadius: {
         lg: "var(--radius)",
         md: "calc(var(--radius) - 2px)",
         sm: "calc(var(--radius) - 4px)",
       },
       colors: {
+        brand: "hsl(var(--brand))",
+        "campus-teal": "hsl(var(--teal))",
+        "campus-coral": "hsl(var(--coral))",
+        "accent-hover": "hsl(var(--accent-hover))",
+        campus: "hsl(var(--campus))",
+        surface: "hsl(var(--surface))",
+        ink: "hsl(var(--ink))",
+        success: "hsl(var(--success))",
+        warning: "hsl(var(--warning))",
+        danger: "hsl(var(--danger))",
+        info: "hsl(var(--info))",
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",
         card: {
@@ -86,5 +101,5 @@ export default {
       },
     },
   },
-  plugins: [require("tailwindcss-animate"), require("@tailwindcss/typography")],
+  plugins: [animate],
 } satisfies Config;
